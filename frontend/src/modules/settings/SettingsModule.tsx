@@ -1,0 +1,402 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, Clapperboard, Cpu, Image as ImageIcon, Keyboard, Moon, Plus, Sun, Trash2, X, XCircle } from 'lucide-react';
+import { apiRequest, assetUrl } from '../../core/apiClient';
+import { useAppStore } from '../../stores/useAppStore';
+import { Badge, Button } from '../../design-system/Primitives';
+
+interface SidebarImageItem {
+  filename: string;
+  is_gif: boolean;
+  size_bytes: number;
+  url: string;
+}
+
+export function SettingsModule() {
+  const settings = useAppStore((s) => s.settings);
+  const compute = useAppStore((s) => s.compute);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [sidebarImages, setSidebarImages] = useState<SidebarImageItem[]>([]);
+  const [uploading, setUploading] = useState(false);
+
+  const loadSidebarImages = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ items: SidebarImageItem[]; active: string }>('/api/v1/settings/sidebar-images');
+      setSidebarImages(res.items);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSidebarImages();
+  }, [loadSidebarImages]);
+
+  if (!settings) return null;
+  const diag = compute?.diagnostics;
+
+  const handleUploadSidebarImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      let lastFilename = '';
+      for (const file of files) {
+        const form = new FormData();
+        form.append('file', file);
+        const res = await apiRequest<{ filename: string; items: SidebarImageItem[] }>('/api/v1/settings/sidebar-image', {
+          method: 'POST',
+          body: form,
+        });
+        lastFilename = res.filename;
+        setSidebarImages(res.items);
+      }
+      if (lastFilename) {
+        await updateSettings({ custom_sidebar_image: lastFilename });
+      }
+      pushToast(files.length > 1 ? `已添加 ${files.length} 张侧栏图片 / GIF` : '已更新侧栏自定义图片 / GIF', 'success');
+    } catch (err) {
+      pushToast((err as Error).message, 'error');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleDeleteOneSidebarImage = async (filename: string) => {
+    try {
+      const res = await apiRequest<{ active: string; items: SidebarImageItem[] }>(
+        `/api/v1/settings/sidebar-image?name=${encodeURIComponent(filename)}`,
+        { method: 'DELETE' },
+      );
+      setSidebarImages(res.items);
+      await updateSettings({ custom_sidebar_image: res.active });
+    } catch (err) {
+      pushToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleClearAllSidebarImages = async () => {
+    if (!window.confirm('确定要清空所有已上传的侧栏图片 / GIF 吗？')) return;
+    try {
+      await apiRequest('/api/v1/settings/sidebar-image', { method: 'DELETE' });
+      setSidebarImages([]);
+      await updateSettings({ custom_sidebar_image: '' });
+      pushToast('已清空侧栏自定义图片', 'info');
+    } catch (err) {
+      pushToast((err as Error).message, 'error');
+    }
+  };
+
+  return (
+    <div className="mx-auto flex h-full max-w-4xl flex-col gap-4 overflow-y-auto p-5">
+      {/* GPU Runtime & Model Health Check */}
+      <section className="rhodes-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-txtPrimary">
+            <Cpu className="h-4 w-4 text-sky-700 dark:text-cyan-400" /> 本地 Qwen3-TTS 算力与模型体检
+          </h3>
+          <Badge tone="cyan">自动探测推荐：{(diag?.detected_backend || 'auto').toUpperCase()}</Badge>
+        </div>
+        <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-3">
+          {[
+            ['NVIDIA CUDA 便携运行时', diag?.cuda_runtime_ready],
+            ['AMD ROCm 便携运行时', diag?.rocm_runtime_ready],
+            ['Qwen3-TTS 0.6B Base', diag?.model_06b_ready],
+            ['Qwen3-TTS 1.7B Base', diag?.model_17b_ready],
+            ['Qwen3 Tokenizer 12Hz', diag?.tokenizer_ready],
+          ].map(([label, ok]) => (
+            <div key={String(label)} className="flex items-center gap-2 rounded border border-subtle bg-surface2/60 px-3 py-2">
+              {ok ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /> : <XCircle className="h-4 w-4 shrink-0 text-txtMuted" />}
+              <span className={ok ? 'text-txtPrimary' : 'text-txtMuted'}>{String(label)}</span>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+          <label className="flex items-center gap-2 text-txtMuted">
+            空闲自动释放显存（分钟，0 为不自动卸载）：
+            <input
+              type="number"
+              min={0}
+              max={120}
+              value={settings.vram_idle_unload_minutes}
+              onChange={(e) => updateSettings({ vram_idle_unload_minutes: Number(e.target.value) || 0 })}
+              className="w-20 rounded border border-subtle bg-surface2 px-2 py-1 font-mono text-txtPrimary"
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Story Theater Audio Mixing & Playback Settings */}
+      <section className="rhodes-card p-4 space-y-3">
+        <h3 className="flex items-center gap-2 text-sm font-bold text-txtPrimary">
+          <Clapperboard className="h-4 w-4 text-amber-400" /> 剧情剧场 · 三轨混音与自动播放设置
+        </h3>
+        <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">博士代称（替换剧本中 {'{@nickname}'}）</span>
+            <input
+              value={settings.doctor_nickname}
+              onChange={(e) => updateSettings({ doctor_nickname: e.target.value })}
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 text-txtPrimary"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">长按快进倍率</span>
+            <select
+              value={settings.theater_fast_forward_rate ?? 2.0}
+              onChange={(e) => updateSettings({ theater_fast_forward_rate: parseFloat(e.target.value) })}
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 text-txtPrimary"
+            >
+              <option value={1.5}>1.5× 轻快浏览</option>
+              <option value={2.0}>2.0× 标准快进（默认）</option>
+              <option value={2.5}>2.5× 极速略读</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">
+              BGM 背景音乐音量（{Math.round((settings.theater_bgm_volume ?? 0.8) * 100)}%）
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.theater_bgm_volume ?? 0.8}
+              onChange={(e) => updateSettings({ theater_bgm_volume: parseFloat(e.target.value) })}
+              className="w-full accent-amber-500"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">
+              SFX 环境音效音量（{Math.round((settings.theater_sfx_volume ?? 0.75) * 100)}%）
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.theater_sfx_volume ?? 0.75}
+              onChange={(e) => updateSettings({ theater_sfx_volume: parseFloat(e.target.value) })}
+              className="w-full accent-amber-500"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">有配音台词播完后自动停顿（毫秒）</span>
+            <input
+              type="number"
+              min={150}
+              max={3000}
+              step={50}
+              value={settings.theater_auto_delay_ms ?? 600}
+              onChange={(e) => updateSettings({ theater_auto_delay_ms: Math.max(150, Number(e.target.value) || 600) })}
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 font-mono text-txtPrimary"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">无配音/静音句基础阅读停留（毫秒）</span>
+            <input
+              type="number"
+              min={1000}
+              max={6000}
+              step={100}
+              value={settings.theater_auto_no_voice_base_ms ?? 2200}
+              onChange={(e) => updateSettings({ theater_auto_no_voice_base_ms: Math.max(1000, Number(e.target.value) || 2200) })}
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 font-mono text-txtPrimary"
+            />
+          </label>
+        </div>
+        <label className="flex items-center gap-2 pt-1 text-xs text-txtPrimary">
+          <input
+            type="checkbox"
+            checked={Boolean(settings.theater_bgm_ducking ?? true)}
+            onChange={(e) => updateSettings({ theater_bgm_ducking: e.target.checked })}
+            className="accent-amber-500"
+          />
+          角色开口说话时自动压低 BGM 音量（Ducking 闪避）
+        </label>
+      </section>
+
+      {/* Theater Shortcuts */}
+      <section className="rhodes-card p-4 space-y-2.5">
+        <h3 className="flex items-center gap-2 text-sm font-bold text-txtPrimary">
+          <Keyboard className="h-4 w-4 text-amber-400" /> 剧情剧场交互快捷键
+        </h3>
+        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+          {[
+            ['下一句台词', '左键 / Space'],
+            ['2× 不变调快进', '长按画面 / Ctrl'],
+            ['打开 LOG 回顾', 'L / 滚轮上滑'],
+            ['沉浸全屏 / 显隐UI', 'F11 / H'],
+          ].map(([name, key]) => (
+            <div key={name} className="rounded border border-subtle bg-surface2/60 p-2.5">
+              <div className="text-[11px] text-txtMuted">{name}</div>
+              <div className="mt-1 font-mono font-semibold text-amber-700 dark:text-amber-400">{key}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Theme & Sidebar Custom Image / GIF Slot */}
+      <section className="rhodes-card p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-bold text-txtPrimary">
+              <ImageIcon className="h-4 w-4 text-amber-400" /> 外观主题与左下角自定义看板（图片 / GIF）
+            </h3>
+            <p className="mt-0.5 text-[11px] text-txtMuted">
+              支持 PNG / JPG / WEBP / 动态 GIF，自动等比适配左侧栏尺寸，上传多张后可在侧栏点击切换
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={settings.theme === 'dark' ? 'primary' : 'secondary'}
+              onClick={() => updateSettings({ theme: 'dark' })}
+            >
+              <Moon className="h-3.5 w-3.5" /> 深色主题
+            </Button>
+            <Button
+              size="sm"
+              variant={settings.theme === 'light' ? 'primary' : 'secondary'}
+              onClick={() => updateSettings({ theme: 'light' })}
+            >
+              <Sun className="h-3.5 w-3.5" /> 浅色主题
+            </Button>
+          </div>
+        </div>
+
+        {/* Upload & Gallery */}
+        <div className="space-y-2.5 rounded border border-subtle bg-surface2/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-txtPrimary">
+              侧栏看板素材（{sidebarImages.length} 张）
+            </span>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300">
+                <Plus className="h-3.5 w-3.5" />
+                {uploading ? '上传中…' : '添加图片 / GIF'}
+                <input
+                  type="file"
+                  accept=".png,.webp,.jpg,.jpeg,.gif"
+                  multiple
+                  disabled={uploading}
+                  className="hidden"
+                  onChange={handleUploadSidebarImage}
+                />
+              </label>
+              {sidebarImages.length > 0 && (
+                <Button size="xs" variant="danger" onClick={handleClearAllSidebarImages}>
+                  <Trash2 className="h-3.5 w-3.5" /> 清空全部
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {sidebarImages.length > 0 ? (
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+              {sidebarImages.map((item) => {
+                const active = settings.custom_sidebar_image === item.filename;
+                return (
+                  <div
+                    key={item.filename}
+                    onClick={() => updateSettings({ custom_sidebar_image: item.filename })}
+                    className={`group relative flex h-24 cursor-pointer items-center justify-center overflow-hidden rounded border p-1 transition ${
+                      active
+                        ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40'
+                        : 'border-subtle bg-canvas/50 hover:border-amber-500/50'
+                    }`}
+                  >
+                    <img
+                      src={assetUrl(item.url)}
+                      alt={item.filename}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                    {item.is_gif && (
+                      <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[9px] font-bold text-amber-300">
+                        GIF
+                      </span>
+                    )}
+                    {active && (
+                      <span className="absolute top-1 left-1 rounded bg-amber-500 px-1 py-0.5 text-[9px] font-bold text-slate-950">
+                        当前
+                      </span>
+                    )}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteOneSidebarImage(item.filename);
+                      }}
+                      title="删除此图"
+                      className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-white opacity-0 transition hover:bg-red-500 group-hover:opacity-100"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="rounded border border-dashed border-subtle py-6 text-center text-xs text-txtMuted">
+              尚未添加图片或 GIF。点击右上角「添加图片 / GIF」后将自动适配显示在左下角空白区域。
+            </div>
+          )}
+        </div>
+
+        {/* Display Adaptation Controls */}
+        <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">尺寸适配方式</span>
+            <select
+              value={settings.sidebar_image_fit ?? 'contain'}
+              onChange={(e) => updateSettings({ sidebar_image_fit: e.target.value as 'contain' | 'cover' })}
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 text-txtPrimary"
+            >
+              <option value="contain">自动完整适配（等比缩放、不裁切）</option>
+              <option value="cover">填满卡片区域（居中裁切）</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">底部小标语（可选，留空隐藏）</span>
+            <input
+              value={settings.sidebar_image_caption ?? ''}
+              onChange={(e) => updateSettings({ sidebar_image_caption: e.target.value })}
+              placeholder="例如：博士，今天也要加油"
+              maxLength={24}
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 text-txtPrimary"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">
+              最大高度上限（{settings.sidebar_image_height ?? 260}px · 窗口缩小时自动缩小）
+            </span>
+            <input
+              type="range"
+              min={120}
+              max={420}
+              step={20}
+              value={settings.sidebar_image_height ?? 260}
+              onChange={(e) => updateSettings({ sidebar_image_height: parseInt(e.target.value, 10) })}
+              className="w-full accent-amber-500"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">
+              看板不透明度（{Math.round((settings.sidebar_image_opacity ?? 1) * 100)}%）
+            </span>
+            <input
+              type="range"
+              min={0.3}
+              max={1}
+              step={0.05}
+              value={settings.sidebar_image_opacity ?? 1}
+              onChange={(e) => updateSettings({ sidebar_image_opacity: parseFloat(e.target.value) })}
+              className="w-full accent-amber-500"
+            />
+          </label>
+        </div>
+      </section>
+    </div>
+  );
+}

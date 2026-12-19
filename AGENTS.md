@@ -1,52 +1,54 @@
-# 给开发者和 Agent 的项目说明
+# AGENTS.md — Arknights TTS Reader 2.0 协作与执行宪章
 
-这是一个以 Windows + AMD/ROCm 为主要验证环境的 Python/PySide6 项目。项目由 AI 生成和维护，当前基础功能已经可以使用；修改时应优先保持现有功能稳定，再进行局部改动。
+本文件面向负责开发与维护本项目的 Agent 及协作者。动手编写任何代码前，**必须按顺序阅读**：
 
-## 重要边界
+1. **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)（首选必读：现行架构、目录清单、核心链路、打包红线与已知技术债）**
+2. [docs/DATA_SCHEMA_AND_API_CONTRACTS.md](./docs/DATA_SCHEMA_AND_API_CONTRACTS.md)（数据库、REST/WS 契约、Native Bridge 与 Sidecar 协议）
+3. [docs/UI_ARCHITECTURE_AND_DESIGN_SPEC.md](./docs/UI_ARCHITECTURE_AND_DESIGN_SPEC.md)（前端扩展架构、设计系统与工作区交互规范）
 
-- 不要提交 API Key、模型权重、参考音频、生成音频或用户剧情数据。
-- 不要把 portable Python、ROCm、CUDA、PyTorch 或大型模型加入源码仓库。
-- 不要在 GUI 进程中直接导入大型 TTS 模型；模型应放到独立服务或后端适配层。
-- `data/` 是运行时目录，下载内容、语音包、缓存和设置都属于用户数据。
-- 当前主要目标是 Windows；修改 macOS、Linux、NVIDIA 时要明确加入平台分支和测试。
+> ⚠️ **技术路线说明**：项目已彻底废弃早期 OCR 截屏监听、窗口钩子、Mini-HUD 与管理员 UAC 提权路线，当前唯一演进方向为**内置 AVG 剧情剧场（Story Theater）**。请勿重新引入任何 OCR 依赖或 UAC 提权逻辑。
 
-## 模块职责
+---
 
-- `main.py`：兼容入口，调用 Qt 应用壳；
-- `qt_main.py`：PySide6 应用壳、模块注册、全局朗读监听生命周期和主题；
-- `app_runtime.py`：便携目录定位、DPI 初始化和设置读写；
-- `ui_config.py`：应用标题和界面个性化配置常量；
-- `qt_base.py`：共享面板基类、工作区通用布局和滚动区域；
-- `qt_story.py`：剧情下载面板和下载队列操作；
-- `qt_voice.py`：语音生成面板和语音生成队列操作；
-- `qt_voice_packs.py`：语音包和本地资源管理面板；
-- `qt_reader.py`：朗读监听状态和当前语音包选择面板；
-- `qt_settings.py`：OCR、DeepSeek 和界面个性化设置面板；
-- `voice_queue.py`：语音生成队列的持久化、路径恢复和状态兼容；
-- `prts_catalog.py`：PRTS Wiki 目录、页面获取和任务控制；
-- `story_catalog.py`：剧情文本规范化、角色名过滤和匹配文本；
-- `voice_generation.py`：TTS 后端、预生成语音包、逐句状态和断点复用；
-- `reader_engine.py`：截图、OCR、附近剧情匹配和音频播放；
-- `quality_analysis.py`：可选 DeepSeek 模型列表和逐句情绪提示；
-- `runtime/tts_server.py`：可选 Qwen 服务端参考实现。
+## 1. 架构红线（任何阶段不得违反）
 
-## 增加新 TTS 的推荐步骤
+1. **零 1.x 历史包袱**：本项目为全新 2.0 工程，不兼容或迁移旧版 `1.x` 目录结构、旧 `manifest.json` 或 `legacy_*` 字段分支。
+2. **严格的四层进程与依赖边界**：
+   - `backend/` **严禁**导入 `PySide6`、`torch` 或 `qwen_tts`，确保核心后端可在无显示器/无 GPU 环境下用 `pytest` 独立跑通全部测试。
+   - `sidecar/` 是唯一允许导入 `torch` 与 `qwen_tts` 的独立进程入口，通过本地 HTTP IPC 受 `backend/services/compute_manager.py` 管控生命周期，保证随时可彻底终止子进程归还 100% 显存。
+   - `desktop_shell/` 保持极简原生薄壳，仅负责宿主主窗口（`/`）、深浅色原生标题栏同步、沉浸全屏切换（`F11`）、系统托盘与原生文件对话框；**严禁**在 `desktop_shell/` 内塞入业务逻辑或传统 Qt 表单页面。
+   - `frontend/` 在开发态（`http://127.0.0.1:5173`）必须对 Native Bridge 做优雅降级（浏览器普通打开时也能联调全部工作台与剧情剧场）。
+3. **禁止嵌套模态弹窗**：UI 交互统一采用 **主从分栏（Master-Detail）+ 右侧上下文抽屉（Drawer/Sheet）+ 顶部命令面板（`Ctrl+K`）**。模态对话框仅限不可逆破坏性确认（如删除语音包、清空剧场演出素材、取消自动关机倒计时）。
+4. **安全与仓库卫生**：
+   - 严禁提交任何 API Key、`.env`、SQLite 数据库文件、生成的音频、参考音源、PRTS 缓存、portable Python、`runtime*` 或大模型权重。
+   - 本地 FastAPI 与 Sidecar 均仅绑定 `127.0.0.1`，并校验启动时随机生成的 `X-Session-Token`（防本机跨站网页恶意调用）。
+   - 启动软件时**严禁自动全量爬取 PRTS**；仅在本地无干员库或超过 TTL 且用户触发时后台温和更新，严格遵守限流间隔。
+   - PRTS 请求固定使用 `User-Agent: ArknightsTTSReader/2.0`，且演出素材解析坚持 Local-First 策略。
+5. **打包保护红线**：执行 `scripts/build_windows.ps1` 或 PyInstaller `--clean` 前，务必先用 `cmd /c rmdir` 安全解除 `dist\ArknightsTTSReader2` 下 `models`、`runtime_cuda`、`runtime_rocm` 的 NTFS Junction 联接，并备份 `dist\ArknightsTTSReader2\data`（详见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md#62-打包与联接安全红线)）。
 
-1. 在 `voice_generation.py` 增加引擎标识、显示名和音色选项。
-2. 让 `TTSBackendManager` 通过统一输入返回音频字节和扩展名。
-3. 把模型加载和释放放到独立进程或独立后端。
-4. 让每句生成结果写入 manifest，失败不得丢失已经成功的片段。
-5. 只在 GUI 中增加必要的选项，不把硬件细节写进 OCR/匹配模块。
-6. 在 `docs/OPTIONAL_TTS_GUIDE.md` 补充安装、许可证和硬件要求。
-7. 用 Edge-TTS/SAPI 回归测试，再测试新后端的单句、长句、失败和释放流程。
+---
 
-## 验证命令
+## 2. 活体文档维护纪律（强制）
 
-在安装基础依赖后，可以先运行：
+为确保后续任何 Agent 接手时都能迅速掌握项目真实状态、避免文档与代码漂移，**每次任务交付前必须检查以下文档同步项**：
 
-```powershell
-python -m py_compile main.py qt_main.py qt_base.py qt_story.py qt_voice.py qt_voice_packs.py qt_reader.py qt_settings.py prts_catalog.py quality_analysis.py reader_engine.py story_catalog.py voice_generation.py voice_queue.py
-python main.py --check
-```
+- **同步更新 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)**：只要本次改动涉及以下任意一项，**必须**在同一任务中更新对应章节，并在「8. 架构变更记录」追加一行：
+  - 新增、删除或重构模块/核心文件/工作区；
+  - 新增数据库迁移、调整 `data/` 存储目录或缓存策略；
+  - 新增/删除 API 路由组、WebSocket 事件、Native Bridge 接口、TTS 引擎或任务类型；
+  - 变更核心业务链路（如 PRTS 解析、AVG 编译、混音器、Sidecar 管控）；
+  - 调整启动参数、环境变量、依赖或打包脚本；
+  - 解决或新增已知技术债/维护热点。
+- **同步更新契约与规范**：若改动具体表结构、请求/响应字段或 UI 交互，同步更新 [docs/DATA_SCHEMA_AND_API_CONTRACTS.md](./docs/DATA_SCHEMA_AND_API_CONTRACTS.md) 与 [docs/UI_ARCHITECTURE_AND_DESIGN_SPEC.md](./docs/UI_ARCHITECTURE_AND_DESIGN_SPEC.md)，以及 `frontend/src/types/api.ts`。
+- **禁止堆积过期计划文档**：若为大型改造临时编写了阶段性实施计划（如 `*_PLAN.md`），**完工验收后必须将持久性结论沉淀到 `docs/ARCHITECTURE.md`（及对应契约文档），并删除该临时计划文档**。
 
-源代码仓库提供通用的 `build_windows.ps1` 打包脚本，但不提供 portable Python、模型或 GPU 运行时。构建前请按 `docs/WINDOWS_PACKAGING.md` 创建虚拟环境并安装构建依赖；EXE 和构建目录不要提交到本仓库。
+---
+
+## 3. 阶段完工自检清单
+
+每次交付前，执行 Agent 必须确认：
+- [ ] Python 测试通过：`.\.venv\Scripts\python.exe -m pytest tests/ -v` 全部通过。
+- [ ] 前端类型检查与构建通过：`npm --prefix frontend run build`（或本机 `npm-cli.js`）零错误。
+- [ ] 若改动涉及架构、模块、契约、存储或打包，已同步更新 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) 并记录变更。
+- [ ] 任务中断/暂停/恢复不丢失已生成的单句音频，SHA-256 资产引用计数正确；`gc_cache` 不误删 `theater_assets`。
+- [ ] Qwen3 Sidecar 释放显存后子进程退出、显存回落，且无需重启主程序即可继续合成或试听。

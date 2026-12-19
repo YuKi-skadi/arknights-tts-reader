@@ -1,26 +1,63 @@
+# Python & Virtual Environments
 __pycache__/
 *.py[cod]
+*$py.class
+*.so
+*.pyd
 .venv/
-.venv-*/
-build/
-dist/
-*.spec
-*.exe
-
-# Runtime data created by the application.
-data/*
-!data/.gitkeep
-
-# Optional local model/runtime installation.
-runtime/python/
-runtime/models/
-runtime/cache/
-runtime/rocm/
-runtime_cuda/
-
-# Local secrets and debug artifacts.
-.env
-*.log
-data/debug/
+venv/
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Packaging & Build Artifacts
+build/
+dist/
+build-exe/
+*.spec
+*.exe
+*.msi
+*.zip
+*.7z
+
+# Runtime User Data, Databases, Caches & Audio Assets (NEVER COMMIT)
+data/
+!data/.gitkeep
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.m4a
+
+# External GPU Runtimes & Large TTS Model Weights (NEVER COMMIT)
+runtime/
+runtime_cuda/
+runtime_rocm/
+models/
+weights/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+
+# Secrets & Local Overrides
+.env
+.env.*
+!.env.example
+*.local.json
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,222 +1,117 @@
-# 明日方舟剧情阅读器 ver0.8
+# Arknights TTS Reader 2.0（明日方舟剧情配音与剧场工坊）
 
-ver0.8 修复了个性化图片不显示、生成暂停/退出后的进度恢复、误用旧音频，以及 OCR 回调和选区生命周期问题。完整变更见 [ver0.8 更新说明](docs/RELEASE_0.8.md)。
+面向《明日方舟》玩家与剧情创作者的 Windows 桌面应用：提供 **PRTS 剧目获取 / 自定义文本导入 → 极速单音色朗读或沉浸式多角色克隆配音 → 内置 AVG 剧情剧场（离线立绘/背景/CG + 三轨混音）** 的完整体验。
 
-一个面向剧情阅读和无障碍使用场景的 Windows 桌面工具：下载《明日方舟》剧情文本，使用 TTS 预生成语音，再通过 OCR 识别屏幕上的台词并自动播放对应语音。
+> **2.0 架构重构说明**：本仓库已整体升级至 **2.0 版本**（`React 18 + FastAPI + SQLite + PySide6 + 独立 Qwen3-TTS Sidecar` 四层架构）。
 
-> 本项目主要由 AI 协助开发，仍可能存在未发现的问题。使用前请自行备份剧情、语音和配置数据。
+## 重要声明与使用礼仪（必读）
 
-## 当前状态
+1. **关于 PRTS 等网页抓取与资源获取**：
+   - 本项目的剧目书架同步、章节剧本获取、干员档案/语音文本拉取以及 AVG 剧场立绘/背景/CG/BGM 素材缓存等功能，依赖对 **[PRTS Wiki](https://prts.wiki)**（`prts.wiki` / `torappu.prts.wiki`）等公开社区站点网页与静态资源的请求与解析。
+   - **请勿滥用，尊重他人劳动成果**：请仅按需获取自己阅读所需的章节与素材，切勿进行高并发、全站批量爬取、二次转售或任何可能给目标服务器造成压力的行为。PRTS 等社区站点由爱好者长期无偿维护，请务必友善使用、共同爱护社区资源。
+2. **版权与免责声明**：
+   - 《明日方舟》相关的剧情文本、角色立绘、背景、CG、音乐及语音等素材版权均归**上海鹰角网络科技有限公司（Hypergryph）**及相关权利方所有。
+   - 本项目仅供个人学习、技术研究与同人剧情欣赏使用，**不提供、不打包、不分发**任何游戏资源或第三方 AI 模型权重；严禁用于任何商业用途或违法违规场景。
 
-- UI 已从 Tkinter 迁移到 PySide6 / Qt。
-- 主要验证环境：Windows 10/11。
-- 支持 Edge-TTS、Windows SAPI 和可选的 Qwen3-TTS。
-- Qwen3-TTS 支持 0.6B、1.7B、声音克隆、AMD ROCm、NVIDIA CUDA 和自动后端检测。
-- 源代码仓库不包含 EXE、portable Python、GPU runtime、PyTorch 或模型权重。
+---
 
-## 功能
+## 核心功能
 
-### 剧情下载
+- **剧目书架（Story Hub）**：专注 PRTS 剧目目录同步、章节勾选下载（自动预缓存演出素材）、本地文本导入与内联剧本预览。
+- **剧目配音台（Cast Studio）**：基于已下载章节的统一语音生成入口，支持 5 种生成类型（Windows 自带、Edge-TTS、Qwen3 0.6B/1.7B 单音色克隆、角色音色库多角色沉浸配音），同一章节可叠加生成多种语音包。
+- **干员音色库（Voice Bank）**：同步 PRTS 干员档案与语音记录、拉取试听参考音源、管理自定义克隆样本与全局称呼记忆。
+- **剧情剧场（Story Theater）**：内置《明日方舟》风格 `1280×720` AVG 演出播放器，仅展示已有语音包章节并标注语音包数量，进章自由切换多种语音包；支持人声/BGM/SFX 三轨混音、打字机吐字、立绘/镜头动画、`LOG` 瞬时回溯、手动/自动/2× 快进、分支选项、隐藏字幕与 `F11` 全屏沉浸。
+- **存储与资源管理（Storage）**：SHA-256 去重音频池、语音包分类筛选与导出/删除/补跑，以及 5 大类细化本地资源明细与安全清理。
+- **系统设置（Settings）**：CUDA/ROCm 算力体检、Qwen3 显存空闲自动卸载、剧场混音与播放参数、深浅色主题与左下角多图/动态 GIF 自适应看板。
 
-- 从 PRTS Wiki 获取剧情目录和文本。
-- 支持主题曲、别传、故事集。
-- 支持多选、下载队列、暂停、停止和下载日志。
-- 剧情文件按分类、活动和剧情段落保存。
+---
 
-### 语音生成
+## 快速上手（Windows 携带版，推荐）
 
-- Edge-TTS 在线神经语音。
-- Windows SAPI 本地语音。
-- Qwen3-TTS 0.6B / 1.7B。
-- Qwen3-TTS 预设音色和声音克隆。
-- AMD ROCm、NVIDIA CUDA、自动检测。
-- 支持 TXT、Markdown、LOG 自定义文本。
-- 自定义文本同名导入时自动添加“（1）”“（2）”后缀。
-- 任务会保存引擎、模型、显卡后端、音色、语速和参考音频。
-- 生成队列持久化，关闭软件后可以继续。
-- 可选“队列跑完后自动关机”（仅 Windows；本轮每个任务都尝试过后触发，部分完成或失败也会继续后续任务；暂停后继续仍可触发，停止或关闭软件不会触发；提交后延迟 60 秒，可用 `shutdown /a` 取消）。
-- 每次队列运行中每条剧情只尝试一次；失败或部分完成的任务不会自动循环重试。
-- 所有语音片段写入 manifest.json，成功片段可以断点复用，失败片段可以查看日志后手动重试。
-- 队列支持按未完成、已完成、部分完成、失败/中断和全部筛选。
+前往本仓库的 **[Releases](https://github.com/YuKi-skadi/arknights-tts-reader/releases)** 页面下载最新版携带包（`ArknightsTTSReader2-v2.0.0-portable-nomodels.zip`，不含模型权重）：
 
-### OCR 朗读监听
+1. 解压到**不含中文或特殊符号的纯英文路径**（推荐，可避免部分底层库路径兼容性问题），例如 `D:\Apps\ArknightsTTSReader2\`。
+2. 双击目录中的 `ArknightsTTSReader2.exe` 即可直接启动，无需安装 Python 或 Node.js。
+3. **开箱即用功能**（无需模型与独立显卡）：
+   - **Windows 自带语音（SAPI）**：本地离线即用。
+   - **Edge-TTS 在线语音**：联网即用，提供多款高质量中文/外语神经语音。
+   - **PRTS 剧目同步 / 本地文本导入 / AVG 剧情剧场**：全部即用。
+4. **可选进阶：启用本地 Qwen3-TTS 语音克隆**（支持 NVIDIA CUDA / AMD ROCm）：
+   - 携带包不包含模型权重与 GPU Python 运行时，按压缩包内 `models/请阅读-模型放置说明.txt` 的指引将模型与对应运行时放置到同级目录后，在应用内「系统设置」检查通过即可使用。
 
-- 自定义框选屏幕上的游戏台词区域。
-- 使用 RapidOCR 识别台词。
-- 根据当前语音包附近文本进行匹配，降低短句误匹配。
-- 支持选择语音包、开始/停止监听；播放使用音频原速，语速需在生成时设置。
+携带版推荐目录结构：
 
-### 资源管理
+```text
+ArknightsTTSReader2/
+├── ArknightsTTSReader2.exe          # 主程序（双击启动）
+├── README.md                        # 详细使用说明
+├── 使用说明.txt                      # 纯文本速览版
+├── data/                            # 自动存放数据库、缓存音频、剧场素材、导出文件与日志
+├── models/                          # [可选] Qwen3-TTS 模型目录（不含模型，内附说明）
+│   ├── Qwen3-TTS-12Hz-0.6B-Base/    # [可选] 0.6B 语音克隆模型（需含 config.json）
+│   ├── Qwen3-TTS-12Hz-1.7B-Base/    # [可选] 1.7B 语音克隆模型（需含 config.json）
+│   └── Qwen3-TTS-Tokenizer-12Hz/    # [可选] Tokenizer 目录
+├── runtime_cuda/                    # [可选，N卡] 便携 Python（需含 python/python.exe）
+├── runtime_rocm/                    # [可选，A卡] 便携 Python（需含 python/python.exe）
+└── _internal/                       # 程序核心运行库（请勿删除）
+```
 
-- 按剧情、语音、自定义语音、自定义文本、下载缓存和运行缓存分类。
-- 支持多选删除。
-- 自定义语音可以按语音名导出到指定目录。
-- 监听语音包统一在“朗读监听”模块中选择。
+---
 
-## 快速开始
+## 从源码运行与开发
 
 ### 环境要求
 
-- Windows 10 或 Windows 11
-- Python 3.12
-- Edge-TTS 需要网络连接
-- OCR 需要 Windows 屏幕捕获和 RapidOCR 依赖
-- Qwen3-TTS 需要单独准备匹配的模型和 GPU runtime
+- Windows 10 / 11（64 位）
+- Python `>= 3.12`
+- Node.js `>= 18`（用于构建前端界面）
 
-### 安装依赖
+### 安装与启动
 
-~~~powershell
-py -3.12 -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-~~~
+```powershell
+# 1. 创建并激活虚拟环境
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
 
-### 启动
+# 2. 构建前端静态资源
+cd frontend
+npm install
+npm run build
+cd ..
 
-~~~powershell
-python .\\main.py
-~~~
+# 3. 启动桌面端（或直接双击 run_windows.bat）
+.\.venv\Scripts\python.exe main.py
+```
 
-检查模块：
+其他常用命令：
 
-~~~powershell
-python .\\main.py --check
-~~~
+```powershell
+# 运行时体检（检查 GPU 后端、CUDA/ROCm 运行时与 Qwen3 模型权重）
+.\.venv\Scripts\python.exe main.py --check
 
-### 推荐使用流程
+# 开发模式（启动独立后端 127.0.0.1:18765，配合 frontend Vite 热重载）
+.\.venv\Scripts\python.exe dev_server.py
 
-1. 在“剧情下载”中刷新目录并加入下载队列。
-2. 下载完成后，在“语音生成”中选择语音引擎和音色。
-3. 将剧情或自定义文本加入语音生成队列。
-4. 如需无人值守运行，可勾选“队列跑完后自动关机”。
-5. 生成完成后，在“朗读监听”中选择语音包。
-6. 点击“选择台词区域”，框选游戏台词位置。
-7. 开始游戏剧情并启动朗读监听。
+# 打包 Windows 携带版
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+```
 
-## TTS 配置
+---
 
-### Edge-TTS
+## 文档导航
 
-Edge-TTS 不需要 API Key，但需要网络。常用中文音色包括：
+| 文档 | 说明 |
+| :--- | :--- |
+| **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** | **项目架构与现状总览（首选必读）**：四层架构、目录清单、核心链路、存储/打包规范与已知技术债 |
+| [AGENTS.md](./AGENTS.md) | **协作与执行宪章**：架构红线、依赖边界、交付验收门禁与活体文档同步更新纪律 |
+| [docs/DATA_SCHEMA_AND_API_CONTRACTS.md](./docs/DATA_SCHEMA_AND_API_CONTRACTS.md) | **数据模型与通信契约**：SQLite DDL、CAS 资产规范、REST API、WebSocket 事件流、Native Bridge 与 Sidecar IPC |
+| [docs/UI_ARCHITECTURE_AND_DESIGN_SPEC.md](./docs/UI_ARCHITECTURE_AND_DESIGN_SPEC.md) | **UI 架构与交互规范**：视觉 Token、扩展机制、工作区布局与交互细节 |
 
-| 音色 | 说明 |
-| --- | --- |
-| zh-CN-XiaoxiaoNeural | 通用女声 |
-| zh-CN-YunxiNeural | 年轻男声 |
-| zh-CN-YunjianNeural | 沉稳男声 |
-| zh-CN-XiaoyiNeural | 轻快女声 |
+## 架构概览
 
-### Windows SAPI
+- **Frontend (`frontend/`)**：`React 18 + TypeScript + Vite + Tailwind CSS + Zustand`，基于插件化 `WorkspaceModuleRegistry` 与声明式 `EngineCapabilitySchema` 表单。
+- **Backend (`backend/`)**：纯 Python `FastAPI + SQLite (WAL) + SHA-256 CAS`，零 GUI 耦合、零 PyTorch 直接导入，通过 REST + WebSocket 驱动前端。
+- **Desktop Shell (`desktop_shell/`)**：极简 `PySide6` 原生宿主，仅负责主窗口承载、系统托盘、`F11` 全屏、深浅色标题栏同步与原生文件对话框（无需管理员权限）。
+- **GPU TTS Sidecar (`sidecar/`)**：独立子进程运行 `Qwen3-TTS (0.6B / 1.7B)`，隔离 NVIDIA CUDA 与 AMD ROCm 运行时，支持一键释放与空闲自动卸载显存。
 
-Windows SAPI 使用系统已安装的语音包，不需要额外模型或网络。可用音色由 Windows 系统决定。
-
-### Qwen3-TTS
-
-Qwen3-TTS 使用独立服务进程，GUI 不直接导入大型模型。
-
-| 模型 | 建议 |
-| --- | --- |
-| 0.6B | 适合 6GB 显存设备，优先用于 RTX 3060 Laptop 等设备 |
-| 1.7B | 需要更多显存，实际占用取决于精度、后端、句子长度和服务配置 |
-
-声音克隆需要对应的 Base 模型和参考音频。任务会锁定当时使用的模型、后端和参考音频；如果参考音频路径失效，继续任务时会提示重新选择。
-
-Qwen runtime 和模型不提交到 GitHub。可参考：
-
-- docs/OPTIONAL_TTS_GUIDE.md
-- docs/WINDOWS_PACKAGING.md
-
-## GPU 后端
-
-| 后端 | 状态 | 说明 |
-| --- | --- | --- |
-| NVIDIA CUDA | 支持 | 需要 NVIDIA 驱动、CUDA 对应 PyTorch 和 Qwen runtime |
-| AMD ROCm | 支持 | 需要 AMD 驱动、ROCm 对应 PyTorch 和 Qwen runtime |
-| 自动检测 | 支持 | 优先根据系统环境选择 CUDA 或 ROCm |
-
-AMD 和 NVIDIA 的 PyTorch runtime 通常不能直接共用。建议分别维护 runtime 和 runtime_cuda，不要在同一个 Python 环境中混装两套 GPU PyTorch。
-
-## 项目结构
-
-~~~text
-arknights-tts-reader/
-├── main.py                  # Qt 应用入口
-├── qt_main.py               # Qt 应用壳、导航和全局监听生命周期
-├── qt_base.py               # Qt 面板基类、卡片和通用样式
-├── qt_story.py              # 剧情下载界面
-├── qt_voice.py              # 语音生成和队列界面
-├── qt_voice_packs.py        # 资源管理界面
-├── qt_reader.py             # 朗读监听界面
-├── qt_settings.py           # 设置界面
-├── app_runtime.py           # 便携目录、DPI 和设置读写
-├── ui_config.py             # UI 配置常量
-├── prts_catalog.py          # PRTS 剧情目录和下载
-├── story_catalog.py         # 剧情数据模型和文本处理
-├── voice_generation.py      # TTS 后端和逐句语音包生成
-├── voice_queue.py           # 语音队列持久化
-├── reader_engine.py         # OCR、文本匹配和音频播放
-├── quality_analysis.py      # 可选 DeepSeek 情绪分析
-├── runtime/
-│   └── tts_server.py        # Qwen 服务端参考实现
-├── assets/
-│   └── app_icon.ico         # 应用图标
-├── docs/
-│   ├── OPTIONAL_TTS_GUIDE.md
-│   └── WINDOWS_PACKAGING.md
-├── requirements.txt
-├── requirements-build.txt
-└── data/
-    └── .gitkeep             # 运行时数据目录占位文件
-~~~
-
-运行后会在 data/ 下生成：
-
-~~~text
-data/
-├── stories/                 # 剧情 JSON
-├── custom_texts/            # 自定义文本
-├── voice_packs/             # 音频和 manifest.json
-├── voice_generation_queue.json
-├── cache/prts/              # PRTS 页面缓存
-├── tts_analysis/            # DeepSeek 分析缓存
-├── qwen_cache/              # Qwen 运行缓存
-└── settings.json            # 本地设置
-~~~
-
-## Windows 封装
-
-源码仓库不包含大型运行时。准备好 Python 3.12 和构建依赖后：
-
-~~~powershell
-py -3.12 -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
-python -m pip install -r requirements-build.txt
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\build_windows.ps1
-~~~
-
-脚本会在源码目录生成 ArknightsTTSReader.exe。发布时还需要根据目标机器准备：
-
-- assets/
-- runtime/ 或 runtime_cuda/
-- 对应的 Python、PyTorch、ROCm/CUDA runtime
-- Qwen3-TTS 模型和 tokenizer
-
-模型、语音、剧情、参考音频、API Key 和用户数据不应放入 GitHub 仓库。
-
-## 二次开发
-
-- GUI 逻辑放在 qt_*.py，TTS 逻辑放在 voice_generation.py。
-- 不要在 Qt GUI 进程中直接加载大型 TTS 模型。
-- 新增 TTS 后端时，使用统一的 TTSBackendManager 合成接口。
-- 每句生成后及时写入 manifest，失败不得丢失已经成功的片段。
-- 队列状态、暂停、停止、重试和显存释放需要有明确的 UI 状态。
-- 不要提交 API Key、模型权重、参考音频、生成音频、剧情数据和运行时缓存。
-
-## 许可证与第三方资源
-
-本项目不携带第三方模型和 GPU runtime。使用 Edge-TTS、RapidOCR、playsound3、Qwen3-TTS、模型权重、声音样本和剧情数据时，请分别遵守其许可证、服务条款和数据使用规则。
-
-## 关于项目
-
-这是一个由需求驱动、由 AI 协助完成主要设计与实现的实验性工具。欢迎提交问题、改进建议和适用于不同硬件环境的测试反馈。
+> 详细架构设计与模块说明请直接阅读 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
