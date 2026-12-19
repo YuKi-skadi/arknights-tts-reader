@@ -37,6 +37,10 @@ class TTSEngineProvider(ABC):
     def synthesize(self, request: SynthesisRequest) -> SynthesisResult:
         """Synthesize a single dialogue line into raw audio bytes."""
 
+    def synthesize_batch(self, requests: list[SynthesisRequest]) -> list[SynthesisResult]:
+        """Synthesize a batch of lines; subclasses may override for parallel GPU batching."""
+        return [self.synthesize(req) for req in requests]
+
     def fingerprint_fields(self, request: SynthesisRequest) -> dict[str, Any]:
         """Fields participating in the CAS deduplication synthesis key."""
         return {

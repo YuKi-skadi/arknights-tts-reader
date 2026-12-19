@@ -10,6 +10,7 @@ if (Test-Path $npmCli) {
 } else {
     & npm run build
 }
+if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Frontend build failed with exit code $LASTEXITCODE" }
 Pop-Location
 
 Write-Host "==> [2/3] Packaging Portable Windows Desktop App via PyInstaller..."

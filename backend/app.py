@@ -791,6 +791,12 @@ def create_app(
     def delete_theater_assets() -> dict[str, Any]:
         return storage.clear_theater_assets()
 
+    @api.delete("/storage/prompt-cache")
+    def delete_prompt_cache() -> dict[str, Any]:
+        res = storage.clear_prompt_cache()
+        compute.on_prompt_cache_setting_changed()
+        return res
+
     # ---- Settings & Custom Sidebar Image ----
     @api.get("/settings")
     def get_settings() -> dict[str, Any]:
@@ -800,14 +806,35 @@ def create_app(
     def patch_settings(updates: dict[str, Any]) -> dict[str, Any]:
         payload = dict(updates)
         backend_changed = "default_gpu_backend" in payload
+        prompt_cache_changed = (
+            "prompt_disk_cache_enabled" in payload or "prompt_disk_cache_max_mb" in payload
+        )
         if backend_changed:
             raw_backend = str(payload["default_gpu_backend"] or "auto").strip().lower()
             if raw_backend not in {"auto", "cuda", "rocm", "mps", "cpu"}:
                 raise ValueError(f"不支持的加速框架选项：{payload['default_gpu_backend']}")
             payload["default_gpu_backend"] = raw_backend
+        if "prompt_disk_cache_enabled" in payload:
+            payload["prompt_disk_cache_enabled"] = bool(payload["prompt_disk_cache_enabled"])
+        if "prompt_disk_cache_max_mb" in payload:
+            try:
+                mb_val = int(payload["prompt_disk_cache_max_mb"])
+            except (TypeError, ValueError):
+                mb_val = 200
+            payload["prompt_disk_cache_max_mb"] = max(200, min(4096, mb_val))
+        if "qwen_batch_enabled" in payload:
+            payload["qwen_batch_enabled"] = bool(payload["qwen_batch_enabled"])
+        if "qwen_batch_size" in payload:
+            try:
+                bs_val = int(payload["qwen_batch_size"])
+            except (TypeError, ValueError):
+                bs_val = 4
+            payload["qwen_batch_size"] = max(2, min(12, bs_val))
         saved = db.set_settings(payload)
         if backend_changed:
             compute.on_backend_setting_changed(can_unload=not tasks.is_busy())
+        if prompt_cache_changed:
+            compute.on_prompt_cache_setting_changed()
         return {"settings": saved}
 
     _SIDEBAR_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}

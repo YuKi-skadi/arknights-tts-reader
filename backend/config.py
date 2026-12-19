@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 
-APP_NAME = "Arknights TTS Reader 2.0"
-APP_VERSION = "2.0.0"
+APP_NAME = "Arknights TTS Reader 2.1"
+APP_VERSION = "2.1.0"
 
 
 def project_root() -> Path:
@@ -107,6 +107,10 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "default_engine_id": "edge-tts",
     "default_gpu_backend": "auto",
     "vram_idle_unload_minutes": 10,
+    "prompt_disk_cache_enabled": True,
+    "prompt_disk_cache_max_mb": 200,
+    "qwen_batch_enabled": True,
+    "qwen_batch_size": 4,
     "playback_rate": 1.0,
     "playback_volume": 1.0,
     "theater_bgm_volume": 0.80,

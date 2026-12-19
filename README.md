@@ -1,8 +1,8 @@
-# Arknights TTS Reader 2.0（明日方舟剧情配音与剧场工坊）
+# Arknights TTS Reader 2.1（明日方舟剧情配音与剧场工坊）
 
 面向《明日方舟》玩家与剧情创作者的 Windows 桌面应用：提供 **PRTS 剧目获取 / 自定义文本导入 → 极速单音色朗读或沉浸式多角色克隆配音 → 内置 AVG 剧情剧场（离线立绘/背景/CG + 三轨混音）** 的完整体验。
 
-> **2.0 架构重构说明**：本仓库已整体升级至 **2.0 版本**（`React 18 + FastAPI + SQLite + PySide6 + 独立 Qwen3-TTS Sidecar` 四层架构）。
+> **2.1 更新亮点**：新增 **CUDA / ROCm / Apple MPS / CPU 通用加速三件套**——① 音色特征（Voice Prompt）本地硬盘持久化缓存（64 槽位 LRU，支持设置页开关与 200–4096 MB 上限，严格隔离 0.6B / 1.7B）；② CUDA / ROCm / MPS 统一优先 `SDPA` 注意力并支持自动回退 `eager`；③ 离线配音支持**跨角色按字数自动分批并行推理**（设置页可开关并调节 `2–12` 句/批，不增加模型权重显存，OOM 自动回退逐句）；同时全面加固长任务暂停/继续/断点续跑、关闭最小化到托盘与 4K 剧场自适应。
 
 ## 重要声明与使用礼仪（必读）
 
@@ -28,7 +28,7 @@
 
 ## 快速上手（Windows 携带版，推荐）
 
-前往本仓库的 **[Releases](https://github.com/YuKi-skadi/arknights-tts-reader/releases)** 页面下载最新版携带包（`ArknightsTTSReader2-v2.0.0-portable-nomodels.zip`，不含模型权重）：
+前往本仓库的 **[Releases](https://github.com/YuKi-skadi/arknights-tts-reader/releases)** 页面下载最新版携带包（`ArknightsTTSReader2-v2.1.0-portable-nomodels.zip`，不含模型权重）：
 
 1. 解压到**不含中文或特殊符号的纯英文路径**（推荐，可避免部分底层库路径兼容性问题），例如 `D:\Apps\ArknightsTTSReader2\`。
 2. 双击目录中的 `ArknightsTTSReader2.exe` 即可直接启动，无需安装 Python 或 Node.js。

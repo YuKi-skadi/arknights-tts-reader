@@ -83,6 +83,7 @@ class TaskRunner:
 
         self._lock = threading.RLock()
         self._wake = threading.Event()
+        self._pause_wake = threading.Event()
         self._queue_running = threading.Event()
         self._paused = threading.Event()
         self._stop_current = threading.Event()
@@ -110,8 +111,10 @@ class TaskRunner:
 
     def _recover_interrupted_tasks(self) -> None:
         with self.db.transaction() as conn:
-            conn.execute("UPDATE tasks SET status = 'queued' WHERE status = 'running'")
-            conn.execute("UPDATE voice_packs SET status = 'stopped' WHERE status = 'generating'")
+            conn.execute(
+                "UPDATE tasks SET status = 'queued', current_step = '已恢复排队（已保留进度）' WHERE status IN ('running', 'paused')"
+            )
+            conn.execute("UPDATE voice_packs SET status = 'stopped' WHERE status IN ('generating', 'paused')")
 
     def is_busy(self) -> bool:
         with self._lock:
@@ -461,22 +464,49 @@ class TaskRunner:
 
     def control_queue(self, action: str) -> dict[str, Any]:
         if action == "pause":
-            self._paused.set()
-            if self._running_task_id:
-                self.db.execute("UPDATE tasks SET status = 'paused' WHERE task_id = ? AND status = 'running'", (self._running_task_id,))
-                self._emit_task(self._running_task_id, force=True)
+            if self._queue_running.is_set() or self._running_task_id is not None:
+                self._paused.set()
+                if self._running_task_id:
+                    self.db.execute(
+                        "UPDATE tasks SET status = 'paused', current_step = '正在暂停（当前句/批次完成后挂起）' WHERE task_id = ? AND status = 'running'",
+                        (self._running_task_id,),
+                    )
+                    row = self.db.query_one(
+                        "SELECT task_type, result_ref_id FROM tasks WHERE task_id = ?",
+                        (self._running_task_id,),
+                    )
+                    if row and row["task_type"] == "pack_synthesis" and row.get("result_ref_id"):
+                        self.db.execute(
+                            "UPDATE voice_packs SET status = 'paused', updated_at = ? WHERE pack_id = ? AND status = 'generating'",
+                            (int(time.time()), str(row["result_ref_id"])),
+                        )
+                    self._emit_task(self._running_task_id, force=True)
         elif action in {"start", "resume"}:
             self._paused.clear()
             self._stop_current.clear()
             self._queue_running.set()
             if self._running_task_id:
-                self.db.execute("UPDATE tasks SET status = 'running' WHERE task_id = ? AND status = 'paused'", (self._running_task_id,))
+                self.db.execute(
+                    "UPDATE tasks SET status = 'running', current_step = '已恢复运行' WHERE task_id = ? AND status = 'paused'",
+                    (self._running_task_id,),
+                )
+                row = self.db.query_one(
+                    "SELECT task_type, result_ref_id FROM tasks WHERE task_id = ?",
+                    (self._running_task_id,),
+                )
+                if row and row["task_type"] == "pack_synthesis" and row.get("result_ref_id"):
+                    self.db.execute(
+                        "UPDATE voice_packs SET status = 'generating', updated_at = ? WHERE pack_id = ? AND status = 'paused'",
+                        (int(time.time()), str(row["result_ref_id"])),
+                    )
                 self._emit_task(self._running_task_id, force=True)
+            self._pause_wake.set()
             self._wake.set()
         elif action == "stop_all":
             self._paused.clear()
             self._queue_running.clear()
             self._stop_current.set()
+            self._pause_wake.set()
             self.db.execute("UPDATE tasks SET status = 'cancelled', current_step = '用户停止（已保留进度）' WHERE status = 'queued'")
             for row in self.db.query_all("SELECT task_id FROM tasks WHERE status IN ('running', 'paused', 'cancelled')"):
                 self._emit_task(str(row["task_id"]), force=True)
@@ -489,24 +519,36 @@ class TaskRunner:
             raise KeyError(f"找不到任务：{task_id}")
         if action == "cancel":
             if self._running_task_id == task_id:
-                self._paused.clear()
                 self._stop_current.set()
+                self._pause_wake.set()
             else:
                 self.db.execute("UPDATE tasks SET status = 'cancelled', current_step = '已取消' WHERE task_id = ?", (task_id,))
+                if task["task_type"] == "pack_synthesis" and task.get("result_ref_id"):
+                    self.db.execute(
+                        "UPDATE voice_packs SET status = 'stopped', updated_at = ? WHERE pack_id = ? AND status IN ('queued', 'generating', 'paused')",
+                        (int(time.time()), str(task["result_ref_id"])),
+                    )
                 self._emit_task(task_id, force=True)
         elif action == "move_top":
             min_row = self.db.query_one("SELECT COALESCE(MIN(priority), 10) AS p FROM tasks WHERE status = 'queued'")
             new_p = int((min_row or {}).get("p", 10)) - 1
             self.db.execute("UPDATE tasks SET priority = ? WHERE task_id = ?", (new_p, task_id))
             self._emit_task(task_id, force=True)
-        elif action == "retry_failed":
+        elif action in {"retry_failed", "resume_task"}:
             if task["task_type"] == "pack_synthesis":
                 pack_id = str(task["result_ref_id"])
                 self.db.execute("UPDATE voice_pack_lines SET status = 'pending', error_message = '' WHERE pack_id = ? AND status = 'failed'", (pack_id,))
                 self.db.execute("UPDATE voice_packs SET status = 'queued', failed_lines = 0 WHERE pack_id = ?", (pack_id,))
-            self.db.execute("UPDATE tasks SET status = 'queued', error_summary = '', current_step = '已加入队列，等待开始' WHERE task_id = ?", (task_id,))
+            self.db.execute("UPDATE tasks SET status = 'queued', error_summary = '', current_step = '已加入队列（断点续跑）' WHERE task_id = ?", (task_id,))
             self._emit_task(task_id, force=True)
-            if self._queue_running.is_set():
+            if action == "resume_task":
+                self._paused.clear()
+                self._stop_current.clear()
+                self._queue_running.set()
+                self._pause_wake.set()
+                self._wake.set()
+                self._emit_queue_state()
+            elif self._queue_running.is_set() and not self._paused.is_set():
                 self._wake.set()
         elif action == "delete_record":
             if self._running_task_id == task_id:
@@ -553,11 +595,37 @@ class TaskRunner:
 
         threading.Thread(target=countdown, daemon=True).start()
 
-    def _wait_if_paused(self) -> bool:
+    def _wait_if_paused(
+        self,
+        *,
+        task_id: str | None = None,
+        pack_id: str | None = None,
+        completed: int | None = None,
+        total: int | None = None,
+    ) -> bool:
+        notified_paused = False
         while self._paused.is_set():
             if self._stop_current.is_set() or self._shutdown_worker.is_set():
                 return False
-            time.sleep(0.15)
+            if not notified_paused and task_id is not None:
+                notified_paused = True
+                msg = (
+                    f"已暂停（已完成 {completed}/{total}，点击继续恢复）"
+                    if completed is not None and total is not None
+                    else "已暂停（点击继续恢复）"
+                )
+                self.db.execute(
+                    "UPDATE tasks SET status = 'paused', current_step = ? WHERE task_id = ? AND status IN ('running', 'paused')",
+                    (msg, task_id),
+                )
+                if pack_id:
+                    self.db.execute(
+                        "UPDATE voice_packs SET status = 'paused', updated_at = ? WHERE pack_id = ? AND status IN ('generating', 'paused')",
+                        (int(time.time()), pack_id),
+                    )
+                self._emit_task(task_id, force=True)
+            self._pause_wake.wait(timeout=0.15)
+            self._pause_wake.clear()
         return not (self._stop_current.is_set() or self._shutdown_worker.is_set())
 
     def _loop(self) -> None:
@@ -750,6 +818,7 @@ class TaskRunner:
         speaker_voice_map: dict[str, dict[str, Any]] = payload.get("speaker_voice_map") or {}
         line_speaker_keys: dict[str, str] = {str(k): str(v) for k, v in (payload.get("line_speaker_keys") or {}).items()}
         provider = self.engines.get(engine_id)
+        requires_gpu = bool(provider.descriptor().get("capabilities", {}).get("requires_gpu_sidecar"))
 
         self.db.execute("UPDATE voice_packs SET status = 'generating', updated_at = ? WHERE pack_id = ?", (int(time.time()), pack_id))
         lines = self.db.query_all(
@@ -763,31 +832,22 @@ class TaskRunner:
         errors: list[str] = []
         circuit_broken = False
 
+        # Immediately sync checkpointed progress on start/resume
+        self._update_step(
+            task_id,
+            completed,
+            total,
+            f"准备合成（已完成 {completed}/{total}）" if completed > 0 else f"准备合成（共 {total} 句）",
+            force=True,
+        )
+
+        # Build pending synthesis work items
+        pending_items: list[dict[str, Any]] = []
         for line in lines:
             if line["status"] == "completed":
                 continue
-            if not self._wait_if_paused():
-                self.db.execute(
-                    "UPDATE voice_packs SET status = 'stopped', completed_lines = ?, failed_lines = ?, updated_at = ? WHERE pack_id = ?",
-                    (completed, failed, int(time.time()), pack_id),
-                )
-                self.db.execute(
-                    "UPDATE tasks SET status = 'cancelled', progress_done = ?, progress_total = ?, current_step = '已停止（已保留断点）' WHERE task_id = ?",
-                    (completed, total, task_id),
-                )
-                self._emit_task(task_id, force=True)
-                return
-
             seq = int(line["seq_global"])
             spoken = str(line["spoken_text"])
-            preview = spoken[:22] + ("…" if len(spoken) > 22 else "")
-            self._update_step(
-                task_id,
-                completed,
-                total,
-                f"正在合成第 {seq + 1}/{total} 句：[{line['speaker_label']}] {preview}",
-                force=(completed == 0 and failed == 0),
-            )
             spk_key = line_speaker_keys.get(str(seq), "__default__")
             vcfg = speaker_voice_map.get(spk_key) or speaker_voice_map.get("__default__") or {}
 
@@ -798,6 +858,7 @@ class TaskRunner:
                 if resolved is not None:
                     ref_audio_path = str(resolved[0])
 
+            clone_method = str(vcfg.get("clone_method") or "audio_only")
             req = SynthesisRequest(
                 text=spoken,
                 engine_options=engine_options,
@@ -805,7 +866,7 @@ class TaskRunner:
                 speed=float(engine_options.get("speed", 1.0)),
                 reference_audio_path=ref_audio_path,
                 reference_text=str(vcfg.get("transcript") or ""),
-                clone_method=str(vcfg.get("clone_method") or "audio_only"),
+                clone_method=clone_method,
             )
             synth_key = hashlib.sha256(
                 json.dumps(
@@ -818,66 +879,224 @@ class TaskRunner:
                     ensure_ascii=False,
                 ).encode("utf-8")
             ).hexdigest()
+            pending_items.append(
+                {
+                    "seq": seq,
+                    "speaker_label": str(line["speaker_label"]),
+                    "spoken": spoken,
+                    "spk_key": spk_key,
+                    "group_key": (spk_key, ref_sha, clone_method),
+                    "req": req,
+                    "synth_key": synth_key,
+                }
+            )
 
-            try:
-                if _is_pure_punctuation(spoken):
+        # Determine batch size and scheduling plan for GPU sidecar engines
+        if requires_gpu:
+            raw_opt = engine_options.get("batch_size")
+            if raw_opt is not None and str(raw_opt).strip().lower() not in {"", "auto", "0"}:
+                try:
+                    batch_size = max(1, min(12, int(raw_opt)))
+                except (TypeError, ValueError):
+                    batch_size = 4
+            else:
+                batch_enabled = bool(self.db.get_setting("qwen_batch_enabled", True))
+                if batch_enabled:
+                    try:
+                        batch_size = max(2, min(12, int(self.db.get_setting("qwen_batch_size", 4) or 4)))
+                    except (TypeError, ValueError):
+                        batch_size = 4
+                else:
+                    batch_size = 1
+
+            eff_backend = str(engine_options.get("gpu_backend") or "").strip().lower()
+            if not eff_backend or eff_backend == "auto":
+                eff_backend = str(self.db.get_setting("default_gpu_backend", "auto") or "auto").strip().lower()
+            if eff_backend == "cpu":
+                batch_size = 1
+
+            if batch_size > 1:
+                # Cross-speaker length-bucketed batching: group similar text lengths together to minimize padding waste
+                sorted_items = sorted(pending_items, key=lambda it: (len(it["spoken"]), it["spk_key"], it["seq"]))
+                work_groups = [sorted_items] if sorted_items else []
+            else:
+                # Sequential mode: group by speaker to maximize prompt locality
+                grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+                for item in pending_items:
+                    grouped.setdefault(item["group_key"], []).append(item)
+                work_groups = list(grouped.values())
+        else:
+            batch_size = 1
+            work_groups = [pending_items] if pending_items else []
+
+        def _mark_stopped() -> None:
+            self.db.execute(
+                "UPDATE voice_packs SET status = 'stopped', completed_lines = ?, failed_lines = ?, updated_at = ? WHERE pack_id = ?",
+                (completed, failed, int(time.time()), pack_id),
+            )
+            self.db.execute(
+                "UPDATE tasks SET status = 'cancelled', progress_done = ?, progress_total = ?, current_step = '已停止（已保留断点）' WHERE task_id = ?",
+                (completed, total, task_id),
+            )
+            self._emit_task(task_id, force=True)
+
+        def _commit_line_ok(item: dict[str, Any], audio_sha: str, *, cached: bool = False) -> None:
+            nonlocal completed, consecutive_failures
+            now_ts = int(time.time())
+            seq = item["seq"]
+            spoken = item["spoken"]
+            preview = spoken[:22] + ("…" if len(spoken) > 22 else "")
+            self.db.execute(
+                "UPDATE voice_pack_lines SET status = 'completed', audio_sha256 = ?, error_message = '', updated_at = ? WHERE pack_id = ? AND seq_global = ?",
+                (audio_sha, now_ts, pack_id, seq),
+            )
+            completed += 1
+            consecutive_failures = 0
+            self.db.execute(
+                "UPDATE voice_packs SET completed_lines = ?, updated_at = ? WHERE pack_id = ?",
+                (completed, now_ts, pack_id),
+            )
+            tag = "命中缓存" if cached else "已完成"
+            self._update_step(task_id, completed, total, f"{tag} [{item['speaker_label']}] {preview}")
+
+        def _commit_line_fail(item: dict[str, Any], exc: Exception) -> bool:
+            nonlocal failed, consecutive_failures, circuit_broken
+            failed += 1
+            consecutive_failures += 1
+            seq = item["seq"]
+            err_msg = str(exc)
+            errors.append(f"第{seq + 1}句: {err_msg}")
+            self.db.execute(
+                "UPDATE voice_pack_lines SET status = 'failed', error_message = ?, updated_at = ? WHERE pack_id = ? AND seq_global = ?",
+                (err_msg, int(time.time()), pack_id, seq),
+            )
+            self.db.execute(
+                "UPDATE voice_packs SET failed_lines = ?, updated_at = ? WHERE pack_id = ?",
+                (failed, int(time.time()), pack_id),
+            )
+            self.db.execute(
+                "UPDATE tasks SET error_summary = ?, current_step = ? WHERE task_id = ?",
+                (err_msg, f"第 {seq + 1} 句失败（累计失败 {failed}）", task_id),
+            )
+            self._emit_task(task_id, force=True)
+            if consecutive_failures >= 3:
+                circuit_broken = True
+                errors.insert(0, f"连续 {consecutive_failures} 句失败已自动熔断停止：{err_msg}")
+                return True
+            return False
+
+        for group in work_groups:
+            if circuit_broken:
+                break
+            uncached_group: list[dict[str, Any]] = []
+            # Fast-path: pure punctuation and CAS cross-chapter audio cache hits
+            for item in group:
+                if not self._wait_if_paused(task_id=task_id, pack_id=pack_id, completed=completed, total=total):
+                    _mark_stopped()
+                    return
+                if _is_pure_punctuation(item["spoken"]):
                     asset = self.cas.store_bytes(
                         _make_short_silence_wav(350),
                         ".wav",
                         "synthesized",
-                        synthesis_key=f"silence:{synth_key}",
+                        synthesis_key=f"silence:{item['synth_key']}",
                         trim_silence=False,
                     )
-                    audio_sha = str(asset["sha256"])
+                    _commit_line_ok(item, str(asset["sha256"]), cached=True)
+                    continue
+                cached_asset = self.cas.find_by_synthesis_key(item["synth_key"])
+                if cached_asset is not None:
+                    _commit_line_ok(item, str(cached_asset["sha256"]), cached=True)
+                    continue
+                uncached_group.append(item)
+
+            # Process uncached items in mini-batches (batch_size=1 for non-GPU/CPU, 1..4 for GPU)
+            for idx in range(0, len(uncached_group), batch_size):
+                if circuit_broken:
+                    break
+                if not self._wait_if_paused(task_id=task_id, pack_id=pack_id, completed=completed, total=total):
+                    _mark_stopped()
+                    return
+
+                batch = uncached_group[idx : idx + batch_size]
+                # Deduplicate identical synth_keys within the same mini-batch & skip keys populated by earlier batches
+                unique_batch: list[dict[str, Any]] = []
+                dup_map: dict[str, list[dict[str, Any]]] = {}
+                for it in batch:
+                    sk = it["synth_key"]
+                    if sk in dup_map:
+                        dup_map[sk].append(it)
+                        continue
+                    earlier_hit = self.cas.find_by_synthesis_key(sk)
+                    if earlier_hit is not None:
+                        _commit_line_ok(it, str(earlier_hit["sha256"]), cached=True)
+                        continue
+                    dup_map[sk] = [it]
+                    unique_batch.append(it)
+
+                if not unique_batch:
+                    continue
+
+                first_item = unique_batch[0]
+                preview = first_item["spoken"][:22] + ("…" if len(first_item["spoken"]) > 22 else "")
+                if len(unique_batch) > 1:
+                    step_text = f"批量合成 {len(unique_batch)} 句 [{first_item['speaker_label']}]：{preview}"
                 else:
-                    cached_asset = self.cas.find_by_synthesis_key(synth_key)
-                    if cached_asset is not None:
-                        audio_sha = str(cached_asset["sha256"])
-                    else:
-                        result = provider.synthesize(req)
+                    step_text = f"正在合成第 {first_item['seq'] + 1}/{total} 句：[{first_item['speaker_label']}] {preview}"
+                self._update_step(task_id, completed, total, step_text, force=(completed == 0 and failed == 0))
+
+                if len(unique_batch) > 1:
+                    try:
+                        results = provider.synthesize_batch([it["req"] for it in unique_batch])
+                        if len(results) != len(unique_batch):
+                            raise RuntimeError(f"批量合成输出数量不匹配：{len(results)} != {len(unique_batch)}")
+                        for it, res in zip(unique_batch, results):
+                            asset = self.cas.store_bytes(
+                                res.audio_bytes,
+                                res.ext,
+                                "synthesized",
+                                synthesis_key=it["synth_key"],
+                                trim_silence=True,
+                            )
+                            audio_sha = str(asset["sha256"])
+                            for dup_it in dup_map[it["synth_key"]]:
+                                _commit_line_ok(dup_it, audio_sha, cached=(dup_it is not it))
+                        continue
+                    except Exception:
+                        # Fallback to single-item synthesis so one bad line doesn't fail the whole batch
+                        pass
+
+                for it in unique_batch:
+                    if not self._wait_if_paused(task_id=task_id, pack_id=pack_id, completed=completed, total=total):
+                        _mark_stopped()
+                        return
+                    try:
+                        # Re-check CAS in case an earlier line in this run populated the exact same key
+                        cached_asset = self.cas.find_by_synthesis_key(it["synth_key"])
+                        if cached_asset is not None:
+                            audio_sha = str(cached_asset["sha256"])
+                            for dup_it in dup_map[it["synth_key"]]:
+                                _commit_line_ok(dup_it, audio_sha, cached=True)
+                            continue
+                        result = provider.synthesize(it["req"])
                         asset = self.cas.store_bytes(
                             result.audio_bytes,
                             result.ext,
                             "synthesized",
-                            synthesis_key=synth_key,
+                            synthesis_key=it["synth_key"],
                             trim_silence=True,
                         )
                         audio_sha = str(asset["sha256"])
-
-                now = int(time.time())
-                self.db.execute(
-                    "UPDATE voice_pack_lines SET status = 'completed', audio_sha256 = ?, error_message = '', updated_at = ? WHERE pack_id = ? AND seq_global = ?",
-                    (audio_sha, now, pack_id, seq),
-                )
-                completed += 1
-                consecutive_failures = 0
-                self.db.execute(
-                    "UPDATE voice_packs SET completed_lines = ?, updated_at = ? WHERE pack_id = ?",
-                    (completed, now, pack_id),
-                )
-                self._update_step(task_id, completed, total, f"已完成 [{line['speaker_label']}] {preview}")
-            except Exception as exc:
-                failed += 1
-                consecutive_failures += 1
-                err_msg = str(exc)
-                errors.append(f"第{seq + 1}句: {err_msg}")
-                self.db.execute(
-                    "UPDATE voice_pack_lines SET status = 'failed', error_message = ?, updated_at = ? WHERE pack_id = ? AND seq_global = ?",
-                    (err_msg, int(time.time()), pack_id, seq),
-                )
-                self.db.execute(
-                    "UPDATE voice_packs SET failed_lines = ?, updated_at = ? WHERE pack_id = ?",
-                    (failed, int(time.time()), pack_id),
-                )
-                self.db.execute(
-                    "UPDATE tasks SET error_summary = ?, current_step = ? WHERE task_id = ?",
-                    (err_msg, f"第 {seq + 1} 句失败（累计失败 {failed}）", task_id),
-                )
-                self._emit_task(task_id, force=True)
-                if consecutive_failures >= 3:
-                    circuit_broken = True
-                    errors.insert(0, f"连续 {consecutive_failures} 句失败已自动熔断停止：{err_msg}")
-                    break
+                        for dup_it in dup_map[it["synth_key"]]:
+                            _commit_line_ok(dup_it, audio_sha, cached=(dup_it is not it))
+                    except Exception as exc:
+                        should_break = False
+                        for dup_it in dup_map[it["synth_key"]]:
+                            if _commit_line_fail(dup_it, exc):
+                                should_break = True
+                                break
+                        if should_break:
+                            break
 
         now = int(time.time())
         if failed == 0 and completed == total:
@@ -913,4 +1132,5 @@ class TaskRunner:
         self._shutdown_worker.set()
         self._stop_current.set()
         self._shutdown_countdown_cancel.set()
+        self._pause_wake.set()
         self._wake.set()

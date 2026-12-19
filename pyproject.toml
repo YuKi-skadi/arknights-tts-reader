@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arknights-tts-reader2"
-version = "2.0.0"
-description = "Arknights Story TTS Studio & Story Theater 2.0"
+version = "2.1.0"
+description = "Arknights Story TTS Studio & Story Theater 2.1"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",

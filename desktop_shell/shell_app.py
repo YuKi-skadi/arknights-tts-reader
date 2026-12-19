@@ -83,10 +83,19 @@ def _apply_windows_titlebar_theme(hwnd: int, theme: str) -> None:
 
 
 class StudioMainWindow(QMainWindow):
-    def __init__(self, url: str, bridge: NativeBridge, on_close_cb: Any, initial_theme: str = "dark") -> None:
+    def __init__(
+        self,
+        url: str,
+        bridge: NativeBridge,
+        on_close_cb: Any,
+        initial_theme: str = "dark",
+    ) -> None:
         super().__init__()
         self._on_close_cb = on_close_cb
         self._theme = initial_theme
+        self._force_quit = False
+        self._tray_notified = False
+        self._tray_icon: QSystemTrayIcon | None = None
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(1024, 680)
         screen = QGuiApplication.primaryScreen()
@@ -121,7 +130,30 @@ class StudioMainWindow(QMainWindow):
         super().showEvent(event)
         _apply_windows_titlebar_theme(int(self.winId()), self._theme)
 
+    def set_tray_icon(self, tray: QSystemTrayIcon) -> None:
+        self._tray_icon = tray
+
+    def request_force_quit(self) -> None:
+        self._force_quit = True
+        self.close()
+
     def closeEvent(self, event) -> None:
+        if (
+            not self._force_quit
+            and self._tray_icon is not None
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
+            event.ignore()
+            self.hide()
+            if not self._tray_notified:
+                self._tray_notified = True
+                self._tray_icon.showMessage(
+                    APP_NAME,
+                    "已最小化到右下角系统托盘，后台任务继续正常运行。点击托盘图标可恢复窗口，右键可彻底退出。",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    3500,
+                )
+            return
         self._on_close_cb()
         super().closeEvent(event)
 
@@ -154,6 +186,7 @@ def run_desktop_app() -> int:
 
     qt_app = QApplication(sys.argv)
     qt_app.setApplicationName(APP_NAME)
+    qt_app.setQuitOnLastWindowClosed(False)
     icon_path = assets_dir() / "app_icon.ico"
     if icon_path.is_file():
         qt_app.setWindowIcon(QIcon(str(icon_path)))
@@ -224,11 +257,34 @@ def run_desktop_app() -> int:
     if icon_path.is_file():
         tray.setIcon(QIcon(str(icon_path)))
     tray.setToolTip(APP_NAME)
+    main_win.set_tray_icon(tray)
+
+    def restore_main_window() -> None:
+        if main_win.isMinimized():
+            main_win.showNormal()
+        else:
+            main_win.show()
+        main_win.raise_()
+        main_win.activateWindow()
+
+    def quit_application() -> None:
+        tray.hide()
+        main_win.request_force_quit()
+        qt_app.quit()
+
+    def on_tray_activated(reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            restore_main_window()
+
+    tray.activated.connect(on_tray_activated)
     menu = QMenu()
     act_show = QAction("显示主工作台", menu)
-    act_quit = QAction("退出程序", menu)
-    act_show.triggered.connect(lambda: (main_win.show(), main_win.raise_(), main_win.activateWindow()))
-    act_quit.triggered.connect(main_win.close)
+    act_quit = QAction("彻底退出程序", menu)
+    act_show.triggered.connect(restore_main_window)
+    act_quit.triggered.connect(quit_application)
     menu.addAction(act_show)
     menu.addSeparator()
     menu.addAction(act_quit)

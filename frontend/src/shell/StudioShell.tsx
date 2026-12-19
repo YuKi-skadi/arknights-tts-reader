@@ -24,12 +24,31 @@ export function StudioShell() {
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const [sidebarList, setSidebarList] = useState<string[]>([]);
+  const [theaterEverOpened, setTheaterEverOpened] = useState(activeModule === 'story-theater');
 
   const immersiveStage = activeModule === 'story-theater' && theaterImmersive;
 
   useEffect(() => {
+    if (activeModule === 'story-theater') {
+      setTheaterEverOpened(true);
+    }
+  }, [activeModule]);
+
+  useEffect(() => {
     audioEngine.stop();
   }, [activeModule]);
+
+  // Global Esc safety net: always allow exiting fullscreen even outside chapter playback
+  useEffect(() => {
+    if (!theaterImmersive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && activeModule !== 'story-theater') {
+        void nativeBridge.toggleFullscreen().then((actual) => setTheaterImmersive(actual));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeModule, setTheaterImmersive, theaterImmersive]);
 
   useEffect(() => {
     if (!settings?.custom_sidebar_image) {
@@ -53,7 +72,8 @@ export function StudioShell() {
   const primaryModules = moduleRegistry.list('primary');
   const utilityModules = moduleRegistry.list('utility');
   const currentMod = moduleRegistry.get(activeModule) || primaryModules[0];
-  const ActiveComponent = currentMod?.component;
+  const TheaterComponent = moduleRegistry.get('story-theater')?.component;
+  const ActiveComponent = activeModule === 'story-theater' ? null : currentMod?.component;
 
   const activeTasks = tasks.filter((t) => ['queued', 'running', 'paused'].includes(t.status));
   const runningTask = activeTasks.find((t) => t.status === 'running');
@@ -78,7 +98,7 @@ export function StudioShell() {
           <div className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 rotate-45 bg-amber-500" />
             <span className="text-xs font-bold tracking-wider text-txtPrimary">ARKNIGHTS TTS STUDIO</span>
-            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:bg-amber-500/15 dark:text-amber-400">2.0</span>
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:bg-amber-500/15 dark:text-amber-400">2.1</span>
           </div>
           {currentMod && (
             <span className="hidden text-xs text-txtMuted md:inline">
@@ -248,7 +268,18 @@ export function StudioShell() {
         </nav>
         )}
 
-        <main className="min-w-0 flex-1 overflow-hidden">{ActiveComponent && <ActiveComponent />}</main>
+        <main className="min-w-0 flex-1 overflow-hidden">
+          {theaterEverOpened && TheaterComponent && (
+            <div className={activeModule === 'story-theater' ? 'h-full w-full' : 'hidden'}>
+              <TheaterComponent />
+            </div>
+          )}
+          {ActiveComponent && (
+            <div className="h-full w-full">
+              <ActiveComponent />
+            </div>
+          )}
+        </main>
       </div>
 
       <GlobalTaskDrawer />

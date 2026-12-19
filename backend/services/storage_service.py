@@ -347,3 +347,19 @@ class StorageService:
                     except OSError:
                         pass
         return {"freed_bytes": freed}
+
+    def clear_prompt_cache(self) -> dict[str, Any]:
+        """Explicitly clear persisted Qwen3 voice-clone prompt cache files."""
+        freed = 0
+        deleted_files = 0
+        folder = cache_dir() / "voice_prompts"
+        if folder.is_dir():
+            for item in list(folder.iterdir()):
+                if item.is_file():
+                    try:
+                        freed += item.stat().st_size
+                        item.unlink()
+                        deleted_files += 1
+                    except OSError:
+                        pass
+        return {"freed_bytes": freed, "deleted_files": deleted_files}

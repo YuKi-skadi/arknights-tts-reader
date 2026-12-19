@@ -49,6 +49,7 @@ interface LogEntry {
 }
 
 export function StoryTheaterModule() {
+  const activeModule = useAppStore((s) => s.activeModule);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -86,6 +87,8 @@ export function StoryTheaterModule() {
   const [fullscreenHudVisible, setFullscreenHudVisible] = useState(true);
   const [displayedChars, setDisplayedChars] = useState(0);
 
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [stageBox, setStageBox] = useState<{ width: number; height: number } | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const lastShakeKeyRef = useRef<string>('');
   const mixerRef = useRef<TheaterAudioMixer | null>(null);
@@ -587,8 +590,39 @@ export function StoryTheaterModule() {
     advanceStep();
   }, [uiHidden, logOpen, settingsOpen, loadingTimeline, advanceStep]);
 
+  // Responsive 16:9 stage sizing for both compact windows and 4K maximized viewports
   useEffect(() => {
-    if (!selectedChapterId) return;
+    if (activeModule !== 'story-theater' || !selectedChapterId || theaterImmersive) {
+      setStageBox(null);
+      return;
+    }
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const recompute = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const pad = 20; // p-2.5 (10px * 2)
+      const controlBarH = 46;
+      const availW = Math.max(320, rect.width - pad);
+      const availH = Math.max(180, rect.height - pad - controlBarH);
+      const width = Math.floor(Math.min(availW, (availH * 16) / 9));
+      const height = Math.floor((width * 9) / 16);
+      setStageBox((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+
+    recompute();
+    const ro = new ResizeObserver(recompute);
+    ro.observe(el);
+    window.addEventListener('resize', recompute);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', recompute);
+    };
+  }, [activeModule, selectedChapterId, theaterImmersive]);
+
+  useEffect(() => {
+    if (activeModule !== 'story-theater') return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -605,6 +639,7 @@ export function StoryTheaterModule() {
         else if (theaterImmersive) exitFullscreenIfActive();
         return;
       }
+      if (!selectedChapterId) return;
       if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         setLogOpen((v) => !v);
@@ -655,6 +690,7 @@ export function StoryTheaterModule() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (!selectedChapterId) return;
       if (e.key === 'Control') {
         ffKeyRef.current = false;
         if (!ffPointerRef.current) setHoldFastForward(false);
@@ -680,6 +716,7 @@ export function StoryTheaterModule() {
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
+    activeModule,
     advanceStep,
     currentStep?.step_type,
     exitFullscreenIfActive,
@@ -790,19 +827,31 @@ export function StoryTheaterModule() {
 
   if (!selectedChapterId) {
     return (
-      <TheaterChapterPicker
-        catalog={catalog}
-        catalogLoaded={catalogLoaded}
-        selectedCollectionId={selectedCollectionId}
-        onSelectCollection={handleSelectCollection}
-        onEnterChapter={handleEnterChapter}
-        onPreloadCollection={(cid) => void handleCollectionPreload(cid)}
-        onRefresh={async () => {
-          await loadCatalog();
-          pushToast('已刷新剧场有声章节列表', 'info');
-        }}
-        onGoToCastStudio={() => setActiveModule('cast-studio')}
-      />
+      <div className="relative flex h-full w-full flex-col overflow-hidden">
+        {theaterImmersive && (
+          <div className="flex shrink-0 items-center justify-between border-b border-subtle bg-surface1/95 px-4 py-2 text-xs">
+            <span className="text-txtMuted">全屏浏览模式 · 按 Esc 或 F11 随时退出</span>
+            <Button size="xs" variant="primary" onClick={toggleFullscreen}>
+              <Minimize2 className="h-3.5 w-3.5" /> 退出全屏 (Esc / F11)
+            </Button>
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <TheaterChapterPicker
+            catalog={catalog}
+            catalogLoaded={catalogLoaded}
+            selectedCollectionId={selectedCollectionId}
+            onSelectCollection={handleSelectCollection}
+            onEnterChapter={handleEnterChapter}
+            onPreloadCollection={(cid) => void handleCollectionPreload(cid)}
+            onRefresh={async () => {
+              await loadCatalog();
+              pushToast('已刷新剧场有声章节列表', 'info');
+            }}
+            onGoToCastStudio={() => setActiveModule('cast-studio')}
+          />
+        </div>
+      </div>
     );
   }
 
@@ -974,18 +1023,25 @@ export function StoryTheaterModule() {
 
       {/* Main Theater Viewport */}
       <div
+        ref={viewportRef}
         className={`relative flex min-h-0 flex-1 flex-col items-center justify-center ${
           theaterImmersive ? 'bg-black p-0' : 'bg-canvas p-2.5'
         }`}
       >
         <div
+            style={theaterImmersive || !stageBox ? undefined : { width: `${stageBox.width}px` }}
             className={`flex min-h-0 flex-col items-center justify-center ${
-              theaterImmersive ? 'h-full w-full' : 'h-full w-full max-w-[1240px]'
+              theaterImmersive ? 'h-full w-full' : stageBox ? 'shrink-0' : 'h-full w-full'
             }`}
           >
             {/* 6-Layer 16:9 Stage Canvas (1280x720 Virtual Coordinate System) */}
             <div
               ref={stageRef}
+              style={
+                theaterImmersive || !stageBox
+                  ? undefined
+                  : { width: `${stageBox.width}px`, height: `${stageBox.height}px` }
+              }
               onPointerDown={handleStagePointerDown}
               onPointerUp={endPointerHold}
               onPointerCancel={endPointerHold}
@@ -1000,7 +1056,7 @@ export function StoryTheaterModule() {
               className={`relative overflow-hidden bg-black ${
                 theaterImmersive
                   ? 'h-full w-full'
-                  : 'aspect-video max-h-[calc(100%-46px)] w-full rounded-t-md border border-b-0 border-subtle shadow-2xl'
+                  : 'aspect-video w-full rounded-t-md border border-b-0 border-subtle shadow-2xl'
               }`}
             >
               {/* Visual Layers 0-2 wrapped with CameraEffect (keeps dialogue crisp) */}
@@ -1049,7 +1105,7 @@ export function StoryTheaterModule() {
                   {currentStep.step_type === 'subtitle' && (
                     <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-10">
                       <div className="rounded bg-black/60 px-8 py-4 text-center backdrop-blur-sm">
-                        <p className="whitespace-pre-line text-[clamp(16px,1.7vw,24px)] font-medium tracking-wide text-slate-100 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                        <p className="whitespace-pre-line text-[clamp(16px,1.65vw,34px)] font-medium tracking-wide text-slate-100 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
                           {currentStep.text}
                         </p>
                       </div>
@@ -1083,19 +1139,19 @@ export function StoryTheaterModule() {
                           'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.68) 46%, rgba(0,0,0,0.94) 100%)',
                       }}
                     >
-                      <div className="mx-auto flex w-full max-w-[1160px] items-baseline">
+                      <div className="mx-auto flex w-full max-w-[92%] items-baseline">
                         {/* Left Column: Right-aligned cool silver-grey speaker name (matching PRTS/game UI) */}
-                        <div className="w-[26%] shrink-0 pr-6 text-right">
+                        <div className="w-[24%] shrink-0 pr-6 text-right">
                           {currentStep.speaker && (
-                            <span className="text-[clamp(15px,1.55vw,21px)] font-semibold tracking-wide text-[#a8b0bc] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+                            <span className="text-[clamp(15px,1.45vw,30px)] font-semibold tracking-wide text-[#a8b0bc] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
                               {currentStep.speaker}
                             </span>
                           )}
                         </div>
                         {/* Right Column: Left-aligned crisp white dialogue text */}
-                        <div className="min-w-0 flex-1 pr-[6%]">
+                        <div className="min-w-0 flex-1 pr-[5%]">
                           <p
-                            className={`whitespace-pre-line text-[clamp(15px,1.55vw,21px)] leading-[1.68] drop-shadow-[0_1px_4px_rgba(0,0,0,0.98)] ${
+                            className={`whitespace-pre-line text-[clamp(15px,1.45vw,30px)] leading-[1.68] drop-shadow-[0_1px_4px_rgba(0,0,0,0.98)] ${
                               currentStep.step_type === 'narration'
                                 ? 'italic text-slate-200/95'
                                 : 'font-medium text-white'

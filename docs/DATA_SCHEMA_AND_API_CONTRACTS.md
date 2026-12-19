@@ -471,3 +471,23 @@ CREATE TABLE IF NOT EXISTS app_settings (
   - 清空模型权重与 Prompt LRU 缓存并执行 `gc.collect()` + 对应后端缓存释放（CUDA/ROCm 执行 `torch.cuda.empty_cache()`，Apple MPS 执行 `torch.mps.empty_cache()`），保持进程存活待命。
 - `POST /shutdown`
   - 卸载资源并优雅退出 Sidecar 进程（确保 100% 归还驱动层显存）。
+
+
+---
+
+## v2.1.0 契约补充
+
+- **Sidecar IPC 新增与扩展**：
+  - 启动参数新增 `--model-size <0.6B|1.7B>`、`--prompt-cache-dir <data/cache/voice_prompts>`（仅在开启硬盘缓存时传入）与 `--prompt-cache-max-mb <>=200>`。
+  - `GET /health` 新增返回字段：`model_size`、`attn_implementation`（`sdpa` / `eager`）、`max_cached_prompts`（默认 `64`）、`disk_cached_prompts`。
+  - 新增 `POST /synthesize_batch`：请求体 `{"items": [{text, speed, clone_method, reference_audio_path, reference_text}, ...]}`，返回 `{"ok": true, "audios_b64": [...]}`；若批量推理发生 OOM 或兼容异常，自动清理显存并逐句回退。
+  - 新增 `POST /prompt_cache_config`：热更新音色硬盘缓存开关与上限（最小 `200 MB`，最大 `4096 MB`），无需卸载模型。
+- **Settings & Storage 扩展**：
+  - `AppSettings` 新增 `prompt_disk_cache_enabled`（默认 `true`）、`prompt_disk_cache_max_mb`（默认/最小 `200`，最大 `4096`）、`qwen_batch_enabled`（默认 `true`）与 `qwen_batch_size`（默认 `4`，范围 `2–12`）。
+  - 新增 `DELETE /api/v1/storage/prompt-cache` 一键清空 `data/cache/voice_prompts/`。
+- **Task Control API 扩展**：
+  - `POST /api/v1/tasks/{task_id}/control` 新增 `action: "resume_task"`，保留所有已完成台词、重置失败台词为 `pending` 并自动拉起队列实现一键断点续跑。
+- **ComputeStatus 扩展**：
+  - `GET /api/v1/compute/status` 与 `compute.status_updated` 事件新增 `max_cached_prompts`、`disk_cached_prompts`、`attn_implementation` 字段。
+- **CAS 合成去重键规范**：
+  - `Qwen3BaseProvider.fingerprint_fields()` 仅纳入 `engine_id`、`model_size`（严格隔离 `0.6B` / `1.7B`）、`speed`、`clone_method`、`ref_text`，排除执行态参数（`gpu_backend`、`batch_size`）与本机绝对路径。

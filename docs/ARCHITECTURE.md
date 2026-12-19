@@ -323,3 +323,20 @@ npm --prefix frontend run build
 | 2026-12-19 | 修复干员音色库拉取试听 Torappu 404（音频路径/文件名统一小写 `cn_001.mp3`，拉取时自动回退并修正旧 DB 记录）；各工作区补充轻量本地刷新按钮；存储管理重构为「语音包管理 + 5 类资源明细」双标签布局 | `backend/services/prts_operator_sync.py`, `storage_service.py`, `frontend/src/modules/` |
 | 2026-12-19 | 左侧栏左下角自定义看板升级：支持多张 PNG/JPG/WEBP/GIF 上传、时间戳防缓存、自适应尺寸/高度/透明度/标语配置及侧栏点击切换 | `backend/config.py`, `backend/app.py`, `frontend/src/shell/StudioShell.tsx`, `settings/SettingsModule.tsx` |
 | 2026-12-19 | 修复跨平台 GPU 硬件自动探测与新增 Apple Silicon MPS 支持：Windows 改为 DXGI `CreateDXGIFactory1` 枚举在位显卡（N卡独显→CUDA / A卡独显→ROCm / 仅集显或无独显→CPU，移除 `runtime_cuda` 目录存在即误判 CUDA 的兜底），macOS 支持 Apple M 系列芯片自动探测为 MPS（`PYTORCH_ENABLE_MPS_FALLBACK=1` + `float16` + `torch.mps` 显存统计与释放）；在系统设置中接入 `default_gpu_backend` 手动切换（自动/CUDA/ROCm/MPS/CPU）与硬件显卡展示 | `backend/services/compute_manager.py`, `backend/engines/qwen_provider.py`, `backend/app.py`, `sidecar/qwen_tts_server.py`, `main.py`, `frontend/src/modules/settings/SettingsModule.tsx`, `frontend/src/shell/GlobalTaskDrawer.tsx`, `frontend/src/types/api.ts`, `tests/test_compute_manager.py`, `docs/` |
+
+
+---
+
+## v2.1.0 增量架构演进记录
+
+- **CUDA / ROCm / Apple MPS / CPU 通用加速三件套**：
+  1. **音色特征硬盘持久化缓存**：`sidecar/qwen_tts_server.py` 将 `VoiceClonePromptItem` 转成 CPU 张量持久化至 `data/cache/voice_prompts/`（上限 200 MB，LRU 自动淘汰），内存 LRU 扩至 `64` 槽位；缓存键与文件名严格隔离 `0.6B` 与 `1.7B`（`0.6b_*.pt` / `1.7b_*.pt`）。
+  2. **统一 `SDPA` 注意力与回退**：CUDA / ROCm / MPS / CPU 统一优先使用 PyTorch 原生 `sdpa` 注意力，初始化失败时自动回退至 `eager`。
+  3. **跨角色按字数分桶批量并行**：`TaskRunner._run_pack_synthesis` 在开启批量并行（`qwen_batch_enabled`，默认 `true`）时按台词字数相近自动分桶并支持跨角色混批（`qwen_batch_size` 支持 `2–12` 句，默认 `4`，CPU 自动强制 `1`），最大限度避免短句等待长句并拉高 GPU 利用率；OOM 自动回退逐句合成；`Qwen3BaseProvider.fingerprint_fields` 排除 `gpu_backend`/`batch_size`/盘符路径但严格保留 `engine_id` 与 `model_size`，实现跨章与便携目录音频去重复用。
+- **长任务暂停 / 继续 / 断点续跑加固**：
+  - 启动恢复同时将 `running` 与 `paused` 任务恢复为 `queued`；暂停即时同步任务与语音包状态，使用事件瞬时唤醒恢复；取消暂停中任务不再误解除队列暂停；新增 `resume_task` 一键断点续跑。
+- **桌面宿主与剧场体验完善**：
+  - `desktop_shell/shell_app.py` 启用 `setQuitOnLastWindowClosed(False)`，点击窗口右上角 `X` 自动最小化至系统托盘并保持后台合成任务正常运行，点击托盘图标恢复窗口，右键托盘菜单可彻底退出。
+  - `StudioShell` 持久化挂载 `StoryTheaterModule`，切换至设置等其他页面再切回时完整保留当前播放章节、进度与三轨音频（仅点击「返回选章」才停止音频并退回选章页），彻底避免 BGM/语音二重奏。
+  - 修复未进章直接全屏无法退出的问题（选章页全屏顶部提供「退出全屏」按钮并全局响应 `Esc` / `F11`）。
+  - 剧场舞台改用 `ResizeObserver` 动态计算最大 `16:9` 视口尺寸，取消 `1240px` 硬上限并采用自适应字幕字号，兼容紧凑窗口与 4K 最大化大屏。

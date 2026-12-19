@@ -194,6 +194,9 @@ export interface ComputeStatus {
   vram_used_mb: number;
   vram_total_mb: number;
   cached_prompts: number;
+  max_cached_prompts?: number;
+  disk_cached_prompts?: number;
+  attn_implementation?: string;
   diagnostics: {
     detected_backend: string;
     configured_backend?: 'auto' | 'cuda' | 'rocm' | 'mps' | 'cpu' | string;
@@ -426,6 +429,10 @@ export interface AppSettings {
   default_engine_id: string;
   default_gpu_backend: 'auto' | 'cuda' | 'rocm' | 'mps' | 'cpu';
   vram_idle_unload_minutes: number;
+  prompt_disk_cache_enabled?: boolean;
+  prompt_disk_cache_max_mb?: number;
+  qwen_batch_enabled?: boolean;
+  qwen_batch_size?: number;
   playback_rate: number;
   playback_volume: number;
   theater_bgm_volume: number;

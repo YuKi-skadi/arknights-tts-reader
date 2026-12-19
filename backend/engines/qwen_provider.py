@@ -47,6 +47,21 @@ class Qwen3BaseProvider(TTSEngineProvider):
                     ],
                 },
                 {
+                    "key": "batch_size",
+                    "label": "批量并行策略（按字数自动分批）",
+                    "type": "select",
+                    "default": "auto",
+                    "options": [
+                        {"value": "auto", "label": "跟随系统设置（推荐）"},
+                        {"value": "1", "label": "1 句 · 逐句串行（最省显存）"},
+                        {"value": "2", "label": "2 句并行（6GB 显存稳妥）"},
+                        {"value": "4", "label": "4 句并行（8-12GB 显存推荐）"},
+                        {"value": "6", "label": "6 句并行（12GB+ 显存）"},
+                        {"value": "8", "label": "8 句并行（16GB+ 显存）"},
+                        {"value": "12", "label": "12 句并行（24GB 大显存）"},
+                    ],
+                },
+                {
                     "key": "speed",
                     "label": "合成语速",
                     "type": "slider",
@@ -56,6 +71,19 @@ class Qwen3BaseProvider(TTSEngineProvider):
                     "default": 1.0,
                 },
             ],
+        }
+
+    def fingerprint_fields(self, request: SynthesisRequest) -> dict[str, Any]:
+        """CAS deduplication key fields: strictly separates 0.6B vs 1.7B while remaining portable
+        across machines/drives and independent of execution-only options (gpu_backend, batch_size)."""
+        speed = round(float(request.engine_options.get("speed", request.speed or 1.0)), 2)
+        clone_method = str(request.clone_method or "audio_only")
+        return {
+            "engine_id": self.engine_id,
+            "model_size": self.model_size,
+            "speed": speed,
+            "clone_method": clone_method,
+            "ref_text": str(request.reference_text or "").strip() if clone_method == "audio_text" else "",
         }
 
     def synthesize(self, request: SynthesisRequest) -> SynthesisResult:
@@ -71,3 +99,27 @@ class Qwen3BaseProvider(TTSEngineProvider):
             reference_text=request.reference_text,
         )
         return SynthesisResult(audio_bytes=audio, ext=".wav")
+
+    def synthesize_batch(self, requests: list[SynthesisRequest]) -> list[SynthesisResult]:
+        if not requests:
+            return []
+        if len(requests) == 1:
+            return [self.synthesize(requests[0])]
+        first = requests[0]
+        backend = str(first.engine_options.get("gpu_backend") or "auto")
+        items = [
+            {
+                "text": req.text,
+                "speed": round(float(req.engine_options.get("speed", req.speed or 1.0)), 2),
+                "clone_method": req.clone_method or "audio_only",
+                "reference_audio_path": req.reference_audio_path,
+                "reference_text": req.reference_text,
+            }
+            for req in requests
+        ]
+        audios = self.compute.synthesize_qwen_batch(
+            model_size=self.model_size,
+            backend=backend,
+            items=items,
+        )
+        return [SynthesisResult(audio_bytes=a, ext=".wav") for a in audios]

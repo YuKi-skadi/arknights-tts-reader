@@ -180,8 +180,10 @@ export function GlobalTaskDrawer() {
                 ? 'CPU (无加速)'
                 : compute?.backend === 'mps'
                   ? 'Apple MPS'
-                  : (compute?.backend || 'auto').toUpperCase()}{' '}
-              · Prompt 缓存：{compute?.cached_prompts ?? 0}/6
+                  : (compute?.backend || 'auto').toUpperCase()}
+              {compute?.attn_implementation ? ` (${compute.attn_implementation})` : ''} · 音色缓存：
+              {compute?.cached_prompts ?? 0}/{compute?.max_cached_prompts ?? 64}
+              {(compute?.disk_cached_prompts ?? 0) > 0 ? ` · 硬盘 ${compute?.disk_cached_prompts}` : ''}
             </span>
             <span>
               {compute?.backend === 'cpu'
@@ -249,12 +251,28 @@ export function GlobalTaskDrawer() {
                       ? 'green'
                       : task.status === 'running'
                         ? 'amber'
-                        : task.status === 'failed' || task.status === 'partial'
-                          ? 'red'
-                          : 'neutral'
+                        : task.status === 'paused'
+                          ? 'cyan'
+                          : task.status === 'failed' || task.status === 'partial'
+                            ? 'red'
+                            : 'neutral'
                   }
                 >
-                  {task.status}
+                  {task.status === 'running'
+                    ? '运行中'
+                    : task.status === 'paused'
+                      ? '已暂停'
+                      : task.status === 'queued'
+                        ? '排队中'
+                        : task.status === 'completed'
+                          ? '已完成'
+                          : task.status === 'cancelled'
+                            ? '已停止'
+                            : task.status === 'partial'
+                              ? '部分完成'
+                              : task.status === 'failed'
+                                ? '失败'
+                                : task.status}
                 </Badge>
               </div>
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
@@ -283,8 +301,8 @@ export function GlobalTaskDrawer() {
                   </Button>
                 )}
                 {['partial', 'failed', 'cancelled'].includes(task.status) && (
-                  <Button size="xs" variant="cyan" onClick={() => controlTask(task.task_id, 'retry_failed')}>
-                    <RotateCcw className="h-3 w-3" /> 重试失败项
+                  <Button size="xs" variant="cyan" onClick={() => controlTask(task.task_id, 'resume_task')}>
+                    <RotateCcw className="h-3 w-3" /> {task.status === 'cancelled' ? '断点继续' : '补跑失败项'}
                   </Button>
                 )}
                 {!['running', 'paused'].includes(task.status) && (

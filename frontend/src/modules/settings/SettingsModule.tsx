@@ -31,6 +31,7 @@ function formatBackendLabel(backend?: string): string {
 export function SettingsModule() {
   const settings = useAppStore((s) => s.settings);
   const compute = useAppStore((s) => s.compute);
+  const refreshCompute = useAppStore((s) => s.refreshCompute);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -214,6 +215,148 @@ export function SettingsModule() {
               className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 font-mono text-txtPrimary"
             />
           </label>
+        </div>
+
+        {/* Voice Prompt Disk Cache Toggle & Size Cap */}
+        <div className="rounded border border-subtle bg-surface2/40 p-3 text-xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-2 font-medium text-txtPrimary">
+              <input
+                type="checkbox"
+                checked={settings.prompt_disk_cache_enabled ?? true}
+                onChange={async (e) => {
+                  const enabled = e.target.checked;
+                  await updateSettings({ prompt_disk_cache_enabled: enabled });
+                  await refreshCompute();
+                  pushToast(
+                    enabled ? '已开启音色特征硬盘缓存（严格隔离 0.6B / 1.7B）' : '已关闭音色特征硬盘缓存（仅保留内存缓存）',
+                    'info',
+                  );
+                }}
+                className="accent-amber-500"
+              />
+              <span>启用 Qwen3 音色特征（Voice Prompt）硬盘缓存</span>
+            </label>
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  const res = await apiRequest<{ freed_bytes: number; deleted_files: number }>(
+                    '/api/v1/storage/prompt-cache',
+                    { method: 'DELETE' },
+                  );
+                  await refreshCompute();
+                  const mb = (res.freed_bytes / (1024 * 1024)).toFixed(2);
+                  pushToast(`已清理 ${res.deleted_files} 个音色缓存文件（释放 ${mb} MB）`, 'success');
+                } catch (err) {
+                  pushToast((err as Error).message, 'error');
+                }
+              }}
+            >
+              清空音色缓存
+            </Button>
+          </div>
+          <p className="text-[11px] text-txtMuted">
+            开启后会将已提取的干员克隆特征按模型版本（0.6B / 1.7B 独立隔离）缓存在本地硬盘，重启软件或卸载显存后无需重复编码参考音频；CUDA / ROCm / MPS / CPU 全平台通用。
+          </p>
+          {(settings.prompt_disk_cache_enabled ?? true) && (
+            <div className="flex flex-wrap items-center gap-3 pt-0.5">
+              <label className="flex items-center gap-2 text-txtMuted">
+                <span>硬盘缓存上限（最小 200 MB）：</span>
+                <input
+                  type="number"
+                  min={200}
+                  max={4096}
+                  step={50}
+                  value={Math.max(200, settings.prompt_disk_cache_max_mb ?? 200)}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const clamped = Number.isFinite(raw) ? Math.max(200, Math.min(4096, Math.round(raw))) : 200;
+                    void updateSettings({ prompt_disk_cache_max_mb: clamped });
+                  }}
+                  className="w-24 rounded border border-subtle bg-surface1 px-2 py-1 font-mono text-txtPrimary"
+                />
+                <span className="font-mono text-txtMuted">MB</span>
+              </label>
+              <span className="text-[11px] text-txtMuted">超出上限时按最近使用时间自动清理旧缓存</span>
+            </div>
+          )}
+        </div>
+
+        {/* Cross-Speaker Length-Bucketed Batch Inference Toggle & Size */}
+        <div className="rounded border border-subtle bg-surface2/40 p-3 text-xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-2 font-medium text-txtPrimary">
+              <input
+                type="checkbox"
+                checked={settings.qwen_batch_enabled ?? true}
+                onChange={async (e) => {
+                  const enabled = e.target.checked;
+                  await updateSettings({ qwen_batch_enabled: enabled });
+                  pushToast(
+                    enabled
+                      ? `已开启批量并行推理（每批 ${Math.max(2, settings.qwen_batch_size ?? 4)} 句，跨角色按字数自动分批）`
+                      : '已关闭批量并行推理（改为逐句串行生成）',
+                    'info',
+                  );
+                }}
+                className="accent-amber-500"
+              />
+              <span>启用 Qwen3 批量并行推理（跨角色按字数自动分批）</span>
+            </label>
+            <Badge tone={(settings.qwen_batch_enabled ?? true) ? 'cyan' : 'neutral'}>
+              {(settings.qwen_batch_enabled ?? true)
+                ? `当前每批 ${Math.max(2, settings.qwen_batch_size ?? 4)} 句`
+                : '逐句串行'}
+            </Badge>
+          </div>
+          <p className="text-[11px] leading-relaxed text-txtMuted">
+            <b>说明：</b>逐句生成时显卡核心常处于“吃不饱”的低负载状态。开启后，系统会自动将字数相近的多句台词（支持不同角色混批，避免短句干等长句）打包一次送入 GPU 并行解码，
+            <b>不增加模型权重显存</b>，可显著拉高显卡利用率与整章配音速度（CUDA / ROCm 通用）。若某批触发显存不足会自动回退为逐句生成；纯 CPU 模式下自动禁用。
+          </p>
+          {(settings.qwen_batch_enabled ?? true) && (
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-txtMuted">
+                  <span>单批并行句数（2–12 句）：</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={12}
+                    step={1}
+                    value={Math.max(2, Math.min(12, settings.qwen_batch_size ?? 4))}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      const clamped = Number.isFinite(raw) ? Math.max(2, Math.min(12, Math.round(raw))) : 4;
+                      void updateSettings({ qwen_batch_size: clamped });
+                    }}
+                    className="w-20 rounded border border-subtle bg-surface1 px-2 py-1 font-mono text-txtPrimary"
+                  />
+                  <span className="font-mono text-txtMuted">句 / 批</span>
+                </label>
+                <div className="flex items-center gap-1">
+                  {[2, 4, 6, 8, 12].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => void updateSettings({ qwen_batch_size: n })}
+                      className={`rounded border px-2 py-0.5 font-mono text-[11px] transition ${
+                        (settings.qwen_batch_size ?? 4) === n
+                          ? 'border-amber-500 bg-amber-500/20 font-semibold text-amber-700 dark:text-amber-300'
+                          : 'border-subtle bg-surface1 text-txtMuted hover:border-amber-500/50 hover:text-txtPrimary'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="text-[11px] text-txtMuted">
+                显存参考：6GB 显存建议 2–4 句 · 8–12GB 显存建议 4–6 句 · 16GB+ 显存可设 8–12 句（单批越大，暂停时等待当前批结束的耗时略长）。
+              </p>
+            </div>
+          )}
         </div>
       </section>
 

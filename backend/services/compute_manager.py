@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import os
@@ -335,6 +336,9 @@ class ComputeManager:
         self._vram_used_mb = 0
         self._vram_total_mb = 0
         self._cached_prompts = 0
+        self._max_cached_prompts = 64
+        self._disk_cached_prompts = 0
+        self._attn_implementation = ""
         self._last_active = time.monotonic()
         self._stop_monitor = threading.Event()
         self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
@@ -389,6 +393,9 @@ class ComputeManager:
                 "vram_used_mb": self._vram_used_mb,
                 "vram_total_mb": self._vram_total_mb,
                 "cached_prompts": self._cached_prompts,
+                "max_cached_prompts": self._max_cached_prompts,
+                "disk_cached_prompts": self._disk_cached_prompts,
+                "attn_implementation": self._attn_implementation,
                 "diagnostics": diag,
             }
 
@@ -406,6 +413,29 @@ class ComputeManager:
             if self._process is None:
                 self._backend = ""
             self._emit_status()
+            return self.status()
+
+    def on_prompt_cache_setting_changed(self) -> dict[str, Any]:
+        with self._lock:
+            enabled = bool(self.db.get_setting("prompt_disk_cache_enabled", True))
+            max_mb = max(200, int(self.db.get_setting("prompt_disk_cache_max_mb", 200) or 200))
+            prompt_dir = cache_dir() / "voice_prompts"
+            if self._process is not None and self._process.poll() is None:
+                try:
+                    raw = self._request_sidecar(
+                        "/prompt_cache_config",
+                        {
+                            "enabled": enabled,
+                            "prompt_cache_dir": str(prompt_dir) if enabled else "",
+                            "max_mb": max_mb,
+                        },
+                        timeout=5.0,
+                    )
+                    info = json.loads(raw.decode("utf-8"))
+                    self._disk_cached_prompts = int(info.get("disk_cached_prompts") or 0)
+                    self._emit_status()
+                except Exception:
+                    pass
             return self.status()
 
     def _emit_status(self) -> None:
@@ -503,6 +533,8 @@ class ComputeManager:
                 self._port = probe.getsockname()[1]
 
             script = sidecar_script_path()
+            disk_cache_enabled = bool(self.db.get_setting("prompt_disk_cache_enabled", True))
+            disk_cache_max_mb = max(200, int(self.db.get_setting("prompt_disk_cache_max_mb", 200) or 200))
             cmd = [
                 str(py_exe),
                 str(script),
@@ -510,9 +542,17 @@ class ComputeManager:
                 str(self._port),
                 "--model-dir",
                 str(model_dir),
+                "--model-size",
+                str(model_size),
+                "--prompt-cache-max-mb",
+                str(disk_cache_max_mb),
                 "--backend",
                 backend,
             ]
+            if disk_cache_enabled:
+                prompt_cache_dir = cache_dir() / "voice_prompts"
+                prompt_cache_dir.mkdir(parents=True, exist_ok=True)
+                cmd.extend(["--prompt-cache-dir", str(prompt_cache_dir)])
             if tokenizer_dir.is_dir():
                 cmd.extend(["--tokenizer-dir", str(tokenizer_dir)])
 
@@ -545,6 +585,9 @@ class ComputeManager:
                     self._vram_used_mb = int(info.get("vram_allocated_mb") or 0)
                     self._vram_total_mb = int(info.get("vram_total_mb") or 0)
                     self._cached_prompts = int(info.get("cached_prompts") or 0)
+                    self._max_cached_prompts = int(info.get("max_cached_prompts") or 64)
+                    self._disk_cached_prompts = int(info.get("disk_cached_prompts") or 0)
+                    self._attn_implementation = str(info.get("attn_implementation") or "")
                     self._state = "ready"
                     self._last_active = time.monotonic()
                     self._emit_status()
@@ -593,6 +636,53 @@ class ComputeManager:
                 self._emit_status()
                 raise
 
+    def synthesize_qwen_batch(
+        self,
+        *,
+        model_size: str,
+        backend: str,
+        items: list[dict[str, Any]],
+    ) -> list[bytes]:
+        if not items:
+            return []
+        if len(items) == 1:
+            it = items[0]
+            return [
+                self.synthesize_qwen(
+                    model_size=model_size,
+                    backend=backend,
+                    text=str(it["text"]),
+                    speed=float(it.get("speed", 1.0)),
+                    clone_method=str(it.get("clone_method", "audio_only")),
+                    reference_audio_path=str(it.get("reference_audio_path") or ""),
+                    reference_text=str(it.get("reference_text") or ""),
+                )
+            ]
+        with self._lock:
+            self._ensure_sidecar(model_size, backend)
+            self._state = "busy"
+            self._last_active = time.monotonic()
+            self._emit_status()
+            try:
+                raw = self._request_sidecar(
+                    "/synthesize_batch",
+                    {"items": items},
+                    timeout=max(240.0, 120.0 * len(items)),
+                )
+                payload = json.loads(raw.decode("utf-8"))
+                audios = [base64.b64decode(b64) for b64 in (payload.get("audios_b64") or [])]
+                if len(audios) != len(items):
+                    raise RuntimeError(f"Qwen3 批量合成返回数量异常：{len(audios)} != {len(items)}")
+                self._refresh_health_unlocked()
+                self._state = "ready"
+                self._last_active = time.monotonic()
+                self._emit_status()
+                return audios
+            except Exception:
+                self._state = "ready" if (self._process and self._process.poll() is None) else "idle"
+                self._emit_status()
+                raise
+
     def _refresh_health_unlocked(self) -> None:
         if self._process is None or self._process.poll() is not None:
             return
@@ -602,6 +692,9 @@ class ComputeManager:
             self._vram_used_mb = int(info.get("vram_allocated_mb") or 0)
             self._vram_total_mb = int(info.get("vram_total_mb") or 0)
             self._cached_prompts = int(info.get("cached_prompts") or 0)
+            self._max_cached_prompts = int(info.get("max_cached_prompts") or 64)
+            self._disk_cached_prompts = int(info.get("disk_cached_prompts") or 0)
+            self._attn_implementation = str(info.get("attn_implementation") or "")
         except Exception:
             pass
 
