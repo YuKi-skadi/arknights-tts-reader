@@ -41,6 +41,7 @@ def main() -> int:
         print(f"Detected GPU backend: {detect_preferred_gpu_backend()}")
         print(f"CUDA runtime ready:   {diag['cuda_runtime_ready']}")
         print(f"ROCm runtime ready:   {diag['rocm_runtime_ready']}")
+        print(f"MPS runtime ready:    {diag['mps_runtime_ready']}")
         print(f"Qwen3 0.6B ready:     {diag['model_06b_ready']}")
         print(f"Qwen3 1.7B ready:     {diag['model_17b_ready']}")
         app.state.container.shutdown()

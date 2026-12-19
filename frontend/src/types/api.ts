@@ -178,6 +178,15 @@ export interface TaskItem {
   deleted?: boolean;
 }
 
+export interface DetectedGpuItem {
+  name: string;
+  vendor: 'nvidia' | 'amd' | 'intel' | 'apple' | 'other' | string;
+  vendor_id?: number;
+  device_id?: number;
+  vram_mb: number;
+  is_discrete: boolean;
+}
+
 export interface ComputeStatus {
   state: 'idle' | 'loading' | 'ready' | 'busy' | 'unloading';
   loaded_model: string;
@@ -187,10 +196,15 @@ export interface ComputeStatus {
   cached_prompts: number;
   diagnostics: {
     detected_backend: string;
+    configured_backend?: 'auto' | 'cuda' | 'rocm' | 'mps' | 'cpu' | string;
+    effective_backend?: 'cuda' | 'rocm' | 'mps' | 'cpu' | string;
+    detected_gpus?: DetectedGpuItem[];
     cuda_runtime_ready: boolean;
     cuda_python_path: string;
     rocm_runtime_ready: boolean;
     rocm_python_path: string;
+    mps_runtime_ready?: boolean;
+    mps_python_path?: string;
     models_dir: string;
     model_06b_ready: boolean;
     model_17b_ready: boolean;
@@ -410,7 +424,7 @@ export interface AppSettings {
   doctor_nickname: string;
   theme: 'dark' | 'light';
   default_engine_id: string;
-  default_gpu_backend: 'auto' | 'cuda' | 'rocm';
+  default_gpu_backend: 'auto' | 'cuda' | 'rocm' | 'mps' | 'cpu';
   vram_idle_unload_minutes: number;
   playback_rate: number;
   playback_volume: number;

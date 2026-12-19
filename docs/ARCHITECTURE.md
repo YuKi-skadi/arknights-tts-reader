@@ -65,7 +65,7 @@ flowchart TB
     end
 
     subgraph SC["sidecar/ (独立 GPU 进程)"]
-        Qwen["qwen_tts_server.py (HTTP IPC, CUDA / ROCm)"]
+        Qwen["qwen_tts_server.py (HTTP IPC, CUDA / ROCm / Apple MPS / CPU)"]
     end
 
     MainWin --> FE
@@ -130,7 +130,7 @@ arknights-tts-reader2.0/
 │       ├── avg_compiler.py         # PRTS AVG 剧本编译器（SceneSnapshot + line_uid 绑定）
 │       ├── cas_asset_store.py      # SHA-256 内容寻址音频池（去重、引用计数）
 │       ├── cast_service.py         # 配音工程管理、角色绑定、单句试听与入队准备
-│       ├── compute_manager.py      # CUDA/ROCm 检测、Sidecar 启停、显存监控与空闲卸载
+│       ├── compute_manager.py      # 硬件显卡探测（DXGI/macOS MPS）、CUDA/ROCm/MPS/CPU 切换、Sidecar 启停与显存监控
 │       ├── custom_text_importer.py # 自定义文本导入解析
 │       ├── prts_asset_resolver.py  # PRTS + Torappu 索引解析、表情差分映射、媒体代理与离线缓存
 │       ├── prts_operator_sync.py   # PRTS 干员列表与语音记录同步解析
@@ -185,7 +185,7 @@ arknights-tts-reader2.0/
         └── test_prts_asset_resolver.py               # CSV/JSON 索引、表情差分与媒体代理 SSRF 测试
 ```
 
-> **大型外部/运行时目录（不纳入版本控制）**：`data/`（运行数据）、`models/`（Qwen3 权重）、`runtime_cuda/`、`runtime_rocm/`、`.venv/`、`build/`、`dist/`。
+> **大型外部/运行时目录（不纳入版本控制）**：`data/`（运行数据）、`models/`（Qwen3 权重）、`runtime_cuda/`、`runtime_rocm/`、`runtime_mps/`、`.venv/`、`build/`、`dist/`。
 
 ---
 
@@ -194,7 +194,7 @@ arknights-tts-reader2.0/
 | 启动方式 | 命令 | 说明 |
 | :--- | :--- | :--- |
 | **桌面端正常启动** | `.\.venv\Scripts\python.exe main.py`（或双击 `run_windows.bat`） | 后台起内嵌 FastAPI（绑定 `127.0.0.1` 随机端口 + 随机 `X-Session-Token`），PySide6 加载前端 |
-| **运行时体检** | `.\.venv\Scripts\python.exe main.py --check` | 内存 DB 装配容器，检测 GPU 后端（CUDA/ROCm）与 Qwen3 模型权重 |
+| **运行时体检** | `.\.venv\Scripts\python.exe main.py --check` | 内存 DB 装配容器，检测硬件 GPU 后端（CUDA/ROCm/MPS/CPU）与 Qwen3 模型权重 |
 | **前后端分离开发** | `.\.venv\Scripts\python.exe dev_server.py` + `frontend` Vite | 后端固定 `127.0.0.1:18765`，默认 `ARK_DEV_NO_AUTH=1`，浏览器直接联调 |
 | **便携 EXE** | `dist\ArknightsTTSReader2\ArknightsTTSReader2.exe` | PyInstaller 6 `--onedir --windowed`，stdout/stderr 重定向至 `data/logs/app.log` |
 
@@ -258,7 +258,7 @@ data/
 
 - **已注册引擎**：`edge-tts`（默认）、`windows-sapi`、`qwen3-tts-0.6b`、`qwen3-tts-1.7b`。
 - **Sidecar IPC（`sidecar/qwen_tts_server.py`）**：`GET /health`、`POST /synthesize`、`POST /unload`、`POST /shutdown`。
-- **显存管控**：`ComputeManager` 按 `default_gpu_backend`（`auto` / `cuda` / `rocm`）拉起对应 `runtime_*/python`，支持手动释放显存与 `vram_idle_unload_minutes`（默认 10 分钟）空闲自动卸载。
+- **显存管控与跨平台加速框架**：`ComputeManager` 自动探测本机加速硬件（Windows 通过 DXGI `CreateDXGIFactory1` 枚举在位显卡：NVIDIA 独显→`cuda`、AMD 独显→`rocm`、仅集显/无独显→`cpu`；macOS Apple Silicon M 系列芯片→`mps`，Intel Mac→`cpu`），并支持通过系统设置 `default_gpu_backend`（`auto` / `cuda` / `rocm` / `mps` / `cpu`）手动覆盖。按生效后端拉起对应 `runtime_*/python`（`mps` 启用 `PYTORCH_ENABLE_MPS_FALLBACK=1` 与 `float16` 推理），支持手动释放显存与 `vram_idle_unload_minutes`（默认 10 分钟）空闲自动卸载。
 
 ### 5.6 异步任务队列（`task_runner.py`）
 
@@ -322,3 +322,4 @@ npm --prefix frontend run build
 | 2026-12-19 | 界面精简与工作流解耦：移除全局底部 `AudioPlayerBar`；剧目书架解耦为纯下载与预览；配音台重构为基于已下载章节的 5 类型统一生成入口（`CastStudioLauncher.tsx`）；按章节绑定并存多语音包，剧场默认仅展示有声章节并标注语音包数，进章切换保留进度 | `frontend/src/shell/`, `story-hub/`, `cast-studio/`, `story-theater/`, `backend/services/task_runner.py`, `theater_service.py`, `app.py` |
 | 2026-12-19 | 修复干员音色库拉取试听 Torappu 404（音频路径/文件名统一小写 `cn_001.mp3`，拉取时自动回退并修正旧 DB 记录）；各工作区补充轻量本地刷新按钮；存储管理重构为「语音包管理 + 5 类资源明细」双标签布局 | `backend/services/prts_operator_sync.py`, `storage_service.py`, `frontend/src/modules/` |
 | 2026-12-19 | 左侧栏左下角自定义看板升级：支持多张 PNG/JPG/WEBP/GIF 上传、时间戳防缓存、自适应尺寸/高度/透明度/标语配置及侧栏点击切换 | `backend/config.py`, `backend/app.py`, `frontend/src/shell/StudioShell.tsx`, `settings/SettingsModule.tsx` |
+| 2026-12-19 | 修复跨平台 GPU 硬件自动探测与新增 Apple Silicon MPS 支持：Windows 改为 DXGI `CreateDXGIFactory1` 枚举在位显卡（N卡独显→CUDA / A卡独显→ROCm / 仅集显或无独显→CPU，移除 `runtime_cuda` 目录存在即误判 CUDA 的兜底），macOS 支持 Apple M 系列芯片自动探测为 MPS（`PYTORCH_ENABLE_MPS_FALLBACK=1` + `float16` + `torch.mps` 显存统计与释放）；在系统设置中接入 `default_gpu_backend` 手动切换（自动/CUDA/ROCm/MPS/CPU）与硬件显卡展示 | `backend/services/compute_manager.py`, `backend/engines/qwen_provider.py`, `backend/app.py`, `sidecar/qwen_tts_server.py`, `main.py`, `frontend/src/modules/settings/SettingsModule.tsx`, `frontend/src/shell/GlobalTaskDrawer.tsx`, `frontend/src/types/api.ts`, `tests/test_compute_manager.py`, `docs/` |

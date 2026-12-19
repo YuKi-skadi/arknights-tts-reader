@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
+import platform
+import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -18,18 +22,267 @@ from backend.config import cache_dir, data_dir, project_root, sidecar_script_pat
 from backend.db.connection import Database
 from backend.ws_hub import EventHub
 
+VALID_GPU_BACKENDS = ("auto", "cuda", "rocm", "mps", "cpu")
+GPU_VENDOR_NVIDIA = 0x10DE
+GPU_VENDOR_AMD = 0x1002
+GPU_VENDOR_INTEL = 0x8086
+GPU_VENDOR_APPLE = 0x106B
+DXGI_ADAPTER_FLAG_SOFTWARE = 0x2
+
+_AMD_INTEGRATED_NAME_RE = re.compile(
+    r"^(?:amd\s+)?radeon(?:\(tm\))?\s+graphics$"
+    r"|\bradeon(?:\(tm\))?\s+(?:vega\s+\d+|6[168]0m|7[468]0m|8[4689]0m)\b"
+    r"|\bradeon\s+r[2-7]\s+graphics\b",
+    re.IGNORECASE,
+)
+_AMD_DISCRETE_HINT_RE = re.compile(
+    r"\b(?:rx|pro|vii|fury|r9|w[567]\d{3}|mi\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _vendor_name(vendor_id: int) -> str:
+    if vendor_id == GPU_VENDOR_NVIDIA:
+        return "nvidia"
+    if vendor_id == GPU_VENDOR_AMD:
+        return "amd"
+    if vendor_id == GPU_VENDOR_INTEL:
+        return "intel"
+    if vendor_id == GPU_VENDOR_APPLE:
+        return "apple"
+    return "other"
+
+
+def _is_discrete_gpu(vendor: str, name: str, vram_mb: int) -> bool:
+    low_name = name.strip().lower()
+    if any(tok in low_name for tok in ("basic render", "basic display", "virtual", "remote display")):
+        return False
+    if vendor == "nvidia":
+        return vram_mb >= 512 or any(
+            tok in low_name for tok in ("geforce", "rtx", "gtx", "quadro", "tesla", "titan", "nvidia")
+        )
+    if vendor == "amd":
+        if _AMD_INTEGRATED_NAME_RE.search(name):
+            return False
+        if vram_mb >= 2048:
+            return True
+        if vram_mb >= 1024 and _AMD_DISCRETE_HINT_RE.search(name):
+            return True
+        return False
+    if vendor == "intel":
+        return vram_mb >= 2048 and "arc" in low_name
+    return False
+
+
+def enumerate_windows_gpus() -> list[dict[str, Any]]:
+    """Enumerate active hardware display adapters on Windows via DXGI (pure ctypes, <2ms)."""
+    if os.name != "nt":
+        return []
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    class LUID(ctypes.Structure):
+        _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+    class DXGI_ADAPTER_DESC1(ctypes.Structure):
+        _fields_ = [
+            ("Description", wintypes.WCHAR * 128),
+            ("VendorId", wintypes.UINT),
+            ("DeviceId", wintypes.UINT),
+            ("SubSysId", wintypes.UINT),
+            ("Revision", wintypes.UINT),
+            ("DedicatedVideoMemory", ctypes.c_size_t),
+            ("DedicatedSystemMemory", ctypes.c_size_t),
+            ("SharedSystemMemory", ctypes.c_size_t),
+            ("AdapterLuid", LUID),
+            ("Flags", wintypes.UINT),
+        ]
+
+    iid_factory1 = GUID(
+        0x770AAE78,
+        0xF26F,
+        0x4DBA,
+        (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87),
+    )
+    dxgi = ctypes.windll.dxgi  # type: ignore[attr-defined]
+    factory = ctypes.c_void_p()
+    hr = dxgi.CreateDXGIFactory1(ctypes.byref(iid_factory1), ctypes.byref(factory))
+    if hr != 0 or not factory.value:
+        raise OSError(f"CreateDXGIFactory1 failed: 0x{hr & 0xFFFFFFFF:08X}")
+
+    release_fn = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+    vtbl = ctypes.cast(ctypes.cast(factory, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    enum_adapters1 = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p)
+    )(vtbl[12])
+
+    dedup: dict[tuple[int, int, str], dict[str, Any]] = {}
+    try:
+        idx = 0
+        while True:
+            adapter = ctypes.c_void_p()
+            hr = enum_adapters1(factory, idx, ctypes.byref(adapter))
+            if hr != 0 or not adapter.value:
+                break
+            idx += 1
+            avtbl = ctypes.cast(
+                ctypes.cast(adapter, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p)
+            )
+            try:
+                get_desc1 = ctypes.WINFUNCTYPE(
+                    ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(DXGI_ADAPTER_DESC1)
+                )(avtbl[10])
+                desc = DXGI_ADAPTER_DESC1()
+                if get_desc1(adapter, ctypes.byref(desc)) != 0:
+                    continue
+                if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE:
+                    continue
+                name = str(desc.Description).strip()
+                vendor_id = int(desc.VendorId)
+                device_id = int(desc.DeviceId)
+                vram_mb = int(desc.DedicatedVideoMemory // (1024 * 1024))
+                vendor = _vendor_name(vendor_id)
+                key = (vendor_id, device_id, name)
+                prev = dedup.get(key)
+                if prev is None or vram_mb > prev["vram_mb"]:
+                    dedup[key] = {
+                        "name": name,
+                        "vendor": vendor,
+                        "vendor_id": vendor_id,
+                        "device_id": device_id,
+                        "vram_mb": vram_mb,
+                        "is_discrete": _is_discrete_gpu(vendor, name, vram_mb),
+                    }
+            finally:
+                release_fn(avtbl[2])(adapter)
+    finally:
+        release_fn(vtbl[2])(factory)
+
+    return sorted(dedup.values(), key=lambda g: (not g["is_discrete"], -g["vram_mb"], g["name"]))
+
+
+def enumerate_macos_gpus() -> list[dict[str, Any]]:
+    """Detect Apple Silicon (M-series) Metal/MPS unified GPU on macOS."""
+    if sys.platform != "darwin":
+        return []
+    if platform.machine().lower() not in {"arm64", "aarch64"}:
+        return []
+    chip_name = "Apple Silicon"
+    mem_mb = 0
+    try:
+        proc = subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            chip_name = proc.stdout.strip()
+    except Exception:
+        pass
+    try:
+        proc = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if proc.returncode == 0 and proc.stdout.strip().isdigit():
+            mem_mb = int(int(proc.stdout.strip()) // (1024 * 1024))
+    except Exception:
+        pass
+    return [
+        {
+            "name": f"{chip_name} (Apple MPS)",
+            "vendor": "apple",
+            "vendor_id": GPU_VENDOR_APPLE,
+            "device_id": 0,
+            "vram_mb": mem_mb,
+            "is_discrete": True,
+        }
+    ]
+
+
+def classify_gpu_backend(gpus: list[dict[str, Any]]) -> str:
+    """Select preferred acceleration backend from enumerated hardware GPUs:
+    discrete NVIDIA -> cuda, discrete AMD -> rocm, Apple Silicon -> mps, integrated-only/none -> cpu.
+    """
+    if any(g.get("vendor") == "nvidia" and g.get("is_discrete") for g in gpus):
+        return "cuda"
+    if any(g.get("vendor") == "amd" and g.get("is_discrete") for g in gpus):
+        return "rocm"
+    if any(g.get("vendor") == "apple" and g.get("is_discrete") for g in gpus):
+        return "mps"
+    return "cpu"
+
+
+def detect_hardware_gpus() -> list[dict[str, Any]]:
+    if os.name == "nt":
+        try:
+            return enumerate_windows_gpus()
+        except Exception:
+            return []
+    if sys.platform == "darwin":
+        try:
+            return enumerate_macos_gpus()
+        except Exception:
+            return []
+    return []
+
 
 def detect_preferred_gpu_backend() -> str:
-    if os.name == "nt" and shutil.which("nvidia-smi"):
-        return "cuda"
+    if os.name == "nt":
+        try:
+            gpus = enumerate_windows_gpus()
+            return classify_gpu_backend(gpus)
+        except Exception:
+            pass
+    if sys.platform == "darwin":
+        try:
+            gpus = enumerate_macos_gpus()
+            return classify_gpu_backend(gpus)
+        except Exception:
+            return "mps" if platform.machine().lower() in {"arm64", "aarch64"} else "cpu"
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi:
+        try:
+            proc = subprocess.run(
+                [nvidia_smi, "-L"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0 and "GPU " in proc.stdout:
+                return "cuda"
+        except Exception:
+            pass
     if shutil.which("rocminfo") or os.environ.get("ROCM_PATH") or os.environ.get("HIP_PATH"):
         return "rocm"
-    root = project_root()
-    if (root / "runtime_cuda" / "python" / "python.exe").is_file():
-        return "cuda"
-    if (root / "runtime_rocm" / "python" / "python.exe").is_file():
-        return "rocm"
-    return "cuda"
+    return "cpu"
+
+
+def normalize_gpu_backend_setting(value: Any) -> str:
+    raw = str(value or "auto").strip().lower()
+    return raw if raw in VALID_GPU_BACKENDS else "auto"
+
+
+def _find_runtime_python(root: Path, runtime_name: str) -> Path:
+    base = root / runtime_name / "python"
+    if os.name == "nt":
+        return base / "python.exe"
+    for rel in ("bin/python3", "bin/python", "python.exe"):
+        candidate = base / rel
+        if candidate.is_file():
+            return candidate
+    return base / "bin" / "python3"
 
 
 def build_sidecar_env(backend: str) -> dict[str, str]:
@@ -47,9 +300,23 @@ def build_sidecar_env(backend: str) -> dict[str, str]:
         env["CUDA_MODULE_LOADING"] = "LAZY"
         env.pop("MIOPEN_USER_DB_PATH", None)
         env.pop("MIOPEN_CUSTOM_CACHE_DIR", None)
-    else:
+        env.pop("PYTORCH_ENABLE_MPS_FALLBACK", None)
+    elif backend == "rocm":
         env["MIOPEN_USER_DB_PATH"] = str(gpu_cache)
         env["MIOPEN_CUSTOM_CACHE_DIR"] = str(gpu_cache / "kernels")
+        env.pop("PYTORCH_ENABLE_MPS_FALLBACK", None)
+    elif backend == "mps":
+        env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
+        env.pop("CUDA_MODULE_LOADING", None)
+        env.pop("MIOPEN_USER_DB_PATH", None)
+        env.pop("MIOPEN_CUSTOM_CACHE_DIR", None)
+    else:
+        env["CUDA_VISIBLE_DEVICES"] = ""
+        env["HIP_VISIBLE_DEVICES"] = ""
+        env.pop("CUDA_MODULE_LOADING", None)
+        env.pop("MIOPEN_USER_DB_PATH", None)
+        env.pop("MIOPEN_CUSTOM_CACHE_DIR", None)
+        env.pop("PYTORCH_ENABLE_MPS_FALLBACK", None)
     return env
 
 
@@ -73,17 +340,39 @@ class ComputeManager:
         self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._monitor_thread.start()
 
+    def configured_backend(self) -> str:
+        return normalize_gpu_backend_setting(self.db.get_setting("default_gpu_backend", "auto"))
+
+    def resolve_effective_backend(self, requested_backend: str = "") -> str:
+        req = str(requested_backend or "").strip().lower()
+        if req in {"cuda", "rocm", "mps", "cpu"}:
+            return req
+        configured = self.configured_backend()
+        if configured in {"cuda", "rocm", "mps", "cpu"}:
+            return configured
+        return detect_preferred_gpu_backend()
+
     def diagnostics(self) -> dict[str, Any]:
         root = project_root()
         models_dir = root / "models"
-        cuda_py = root / "runtime_cuda" / "python" / "python.exe"
-        rocm_py = root / "runtime_rocm" / "python" / "python.exe"
+        cuda_py = _find_runtime_python(root, "runtime_cuda")
+        rocm_py = _find_runtime_python(root, "runtime_rocm")
+        mps_py = _find_runtime_python(root, "runtime_mps")
+        gpus = detect_hardware_gpus()
+        detected = classify_gpu_backend(gpus) if gpus else detect_preferred_gpu_backend()
+        configured = self.configured_backend()
+        effective = configured if configured in {"cuda", "rocm", "mps", "cpu"} else detected
         return {
-            "detected_backend": detect_preferred_gpu_backend(),
+            "detected_backend": detected,
+            "configured_backend": configured,
+            "effective_backend": effective,
+            "detected_gpus": gpus,
             "cuda_runtime_ready": cuda_py.is_file(),
             "cuda_python_path": str(cuda_py),
             "rocm_runtime_ready": rocm_py.is_file(),
             "rocm_python_path": str(rocm_py),
+            "mps_runtime_ready": mps_py.is_file(),
+            "mps_python_path": str(mps_py),
             "models_dir": str(models_dir),
             "model_06b_ready": (models_dir / "Qwen3-TTS-12Hz-0.6B-Base" / "config.json").is_file(),
             "model_17b_ready": (models_dir / "Qwen3-TTS-12Hz-1.7B-Base" / "config.json").is_file(),
@@ -92,33 +381,77 @@ class ComputeManager:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            diag = self.diagnostics()
             return {
                 "state": self._state,
                 "loaded_model": self._loaded_model,
-                "backend": self._backend or detect_preferred_gpu_backend(),
+                "backend": self._backend or diag["effective_backend"],
                 "vram_used_mb": self._vram_used_mb,
                 "vram_total_mb": self._vram_total_mb,
                 "cached_prompts": self._cached_prompts,
-                "diagnostics": self.diagnostics(),
+                "diagnostics": diag,
             }
+
+    def on_backend_setting_changed(self, *, can_unload: bool = True) -> dict[str, Any]:
+        with self._lock:
+            effective = self.resolve_effective_backend("")
+            if (
+                can_unload
+                and self._process is not None
+                and self._state == "ready"
+                and self._backend
+                and self._backend != effective
+            ):
+                return self.release_vram()
+            if self._process is None:
+                self._backend = ""
+            self._emit_status()
+            return self.status()
 
     def _emit_status(self) -> None:
         self.events.emit_sync("compute.status_updated", self.status())
 
     def _locate_runtime(self, model_size: str, requested_backend: str) -> tuple[str, Path, Path, Path]:
-        backend = detect_preferred_gpu_backend() if requested_backend in {"", "auto"} else requested_backend
+        backend = self.resolve_effective_backend(requested_backend)
         root = project_root()
-        runtime_dir = root / ("runtime_cuda" if backend == "cuda" else "runtime_rocm")
-        py_exe = runtime_dir / "python" / "python.exe"
-        if not py_exe.is_file():
-            # Fallback to the other runtime if present
-            alt_backend = "rocm" if backend == "cuda" else "cuda"
-            alt_py = root / ("runtime_cuda" if alt_backend == "cuda" else "runtime_rocm") / "python" / "python.exe"
-            if requested_backend in {"", "auto"} and alt_py.is_file():
-                backend = alt_backend
-                py_exe = alt_py
+        cuda_py = _find_runtime_python(root, "runtime_cuda")
+        rocm_py = _find_runtime_python(root, "runtime_rocm")
+        mps_py = _find_runtime_python(root, "runtime_mps")
+        if backend == "cuda":
+            py_exe = cuda_py
+            if not py_exe.is_file():
+                raise RuntimeError(
+                    f"未找到 CUDA 便携 Python 运行时：{py_exe}（如本机非 NVIDIA 显卡，请在系统设置中切换加速框架）"
+                )
+        elif backend == "rocm":
+            py_exe = rocm_py
+            if not py_exe.is_file():
+                raise RuntimeError(
+                    f"未找到 ROCm 便携 Python 运行时：{py_exe}（如本机无 AMD 独显，请在系统设置中切换加速框架）"
+                )
+        elif backend == "mps":
+            if mps_py.is_file():
+                py_exe = mps_py
+            elif sys.platform == "darwin" and not getattr(sys, "frozen", False):
+                py_exe = Path(sys.executable)
             else:
-                raise RuntimeError(f"未找到 {backend.upper()} 便携 Python 运行时：{py_exe}")
+                raise RuntimeError(
+                    f"未找到 Apple MPS 便携 Python 运行时：{mps_py}（请确保运行在 macOS Apple Silicon 环境并准备 runtime_mps）"
+                )
+        else:
+            # CPU mode can reuse whichever bundled portable Python runtime exists
+            if cuda_py.is_file():
+                py_exe = cuda_py
+            elif rocm_py.is_file():
+                py_exe = rocm_py
+            elif mps_py.is_file():
+                py_exe = mps_py
+            elif not getattr(sys, "frozen", False):
+                py_exe = Path(sys.executable)
+            else:
+                raise RuntimeError(
+                    f"未找到可用于 CPU 推理的便携 Python 运行时（需存在 {cuda_py}、{rocm_py} 或 {mps_py}）"
+                )
 
         model_dir = root / "models" / f"Qwen3-TTS-12Hz-{model_size}-Base"
         if not (model_dir / "config.json").is_file():
@@ -203,6 +536,7 @@ class ComputeManager:
                     self._process = None
                     self._state = "idle"
                     self._loaded_model = ""
+                    self._backend = ""
                     self._emit_status()
                     raise RuntimeError(f"Qwen3 Sidecar 启动失败，请查看日志：{log_path}")
                 try:
@@ -277,6 +611,7 @@ class ComputeManager:
             if proc is None:
                 self._state = "idle"
                 self._loaded_model = ""
+                self._backend = ""
                 self._vram_used_mb = 0
                 self._cached_prompts = 0
                 self._emit_status()
@@ -298,6 +633,7 @@ class ComputeManager:
                     proc.kill()
             self._state = "idle"
             self._loaded_model = ""
+            self._backend = ""
             self._vram_used_mb = 0
             self._cached_prompts = 0
             self._emit_status()
@@ -314,6 +650,7 @@ class ComputeManager:
                         self._process = None
                         self._state = "idle"
                         self._loaded_model = ""
+                        self._backend = ""
                         self._vram_used_mb = 0
                         self._emit_status()
                         continue

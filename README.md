@@ -22,7 +22,7 @@
 - **干员音色库（Voice Bank）**：同步 PRTS 干员档案与语音记录、拉取试听参考音源、管理自定义克隆样本与全局称呼记忆。
 - **剧情剧场（Story Theater）**：内置《明日方舟》风格 `1280×720` AVG 演出播放器，仅展示已有语音包章节并标注语音包数量，进章自由切换多种语音包；支持人声/BGM/SFX 三轨混音、打字机吐字、立绘/镜头动画、`LOG` 瞬时回溯、手动/自动/2× 快进、分支选项、隐藏字幕与 `F11` 全屏沉浸。
 - **存储与资源管理（Storage）**：SHA-256 去重音频池、语音包分类筛选与导出/删除/补跑，以及 5 大类细化本地资源明细与安全清理。
-- **系统设置（Settings）**：CUDA/ROCm 算力体检、Qwen3 显存空闲自动卸载、剧场混音与播放参数、深浅色主题与左下角多图/动态 GIF 自适应看板。
+- **系统设置（Settings）**：CUDA / ROCm / Apple MPS / CPU 算力体检与手动切换、Qwen3 显存空闲自动卸载、剧场混音与播放参数、深浅色主题与左下角多图/动态 GIF 自适应看板。
 
 ---
 
@@ -86,7 +86,7 @@ cd ..
 其他常用命令：
 
 ```powershell
-# 运行时体检（检查 GPU 后端、CUDA/ROCm 运行时与 Qwen3 模型权重）
+# 运行时体检（检查 GPU 后端、CUDA/ROCm/MPS 运行时与 Qwen3 模型权重）
 .\.venv\Scripts\python.exe main.py --check
 
 # 开发模式（启动独立后端 127.0.0.1:18765，配合 frontend Vite 热重载）
@@ -112,6 +112,6 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 - **Frontend (`frontend/`)**：`React 18 + TypeScript + Vite + Tailwind CSS + Zustand`，基于插件化 `WorkspaceModuleRegistry` 与声明式 `EngineCapabilitySchema` 表单。
 - **Backend (`backend/`)**：纯 Python `FastAPI + SQLite (WAL) + SHA-256 CAS`，零 GUI 耦合、零 PyTorch 直接导入，通过 REST + WebSocket 驱动前端。
 - **Desktop Shell (`desktop_shell/`)**：极简 `PySide6` 原生宿主，仅负责主窗口承载、系统托盘、`F11` 全屏、深浅色标题栏同步与原生文件对话框（无需管理员权限）。
-- **GPU TTS Sidecar (`sidecar/`)**：独立子进程运行 `Qwen3-TTS (0.6B / 1.7B)`，隔离 NVIDIA CUDA 与 AMD ROCm 运行时，支持一键释放与空闲自动卸载显存。
+- **GPU TTS Sidecar (`sidecar/`)**：独立子进程运行 `Qwen3-TTS (0.6B / 1.7B)`，支持 NVIDIA CUDA、AMD ROCm、Apple Silicon MPS 与纯 CPU 模式隔离运行，支持一键释放与空闲自动卸载显存。
 
 > 详细架构设计与模块说明请直接阅读 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。

@@ -11,6 +11,23 @@ interface SidebarImageItem {
   url: string;
 }
 
+function formatBackendLabel(backend?: string): string {
+  switch ((backend || '').toLowerCase()) {
+    case 'cuda':
+      return 'NVIDIA CUDA';
+    case 'rocm':
+      return 'AMD ROCm';
+    case 'mps':
+      return 'Apple MPS (M 系列)';
+    case 'cpu':
+      return '仅 CPU（无 GPU 加速）';
+    case 'auto':
+      return '自动识别';
+    default:
+      return (backend || 'AUTO').toUpperCase();
+  }
+}
+
 export function SettingsModule() {
   const settings = useAppStore((s) => s.settings);
   const compute = useAppStore((s) => s.compute);
@@ -35,6 +52,18 @@ export function SettingsModule() {
 
   if (!settings) return null;
   const diag = compute?.diagnostics;
+  const configuredBackend = (settings.default_gpu_backend || 'auto') as 'auto' | 'cuda' | 'rocm' | 'mps' | 'cpu';
+  const effectiveBackend = diag?.effective_backend || compute?.backend || diag?.detected_backend || 'cpu';
+  const detectedGpus = diag?.detected_gpus ?? [];
+
+  const handleBackendChange = async (next: 'auto' | 'cuda' | 'rocm' | 'mps' | 'cpu') => {
+    try {
+      await updateSettings({ default_gpu_backend: next });
+      pushToast(`已切换 AI 加速框架为：${formatBackendLabel(next)}`, 'success');
+    } catch (err) {
+      pushToast((err as Error).message, 'error');
+    }
+  };
 
   const handleUploadSidebarImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -93,16 +122,40 @@ export function SettingsModule() {
     <div className="mx-auto flex h-full max-w-4xl flex-col gap-4 overflow-y-auto p-5">
       {/* GPU Runtime & Model Health Check */}
       <section className="rhodes-card p-4 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-bold text-txtPrimary">
             <Cpu className="h-4 w-4 text-sky-700 dark:text-cyan-400" /> 本地 Qwen3-TTS 算力与模型体检
           </h3>
-          <Badge tone="cyan">自动探测推荐：{(diag?.detected_backend || 'auto').toUpperCase()}</Badge>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone="cyan">当前生效：{formatBackendLabel(effectiveBackend)}</Badge>
+            <Badge tone="neutral">自动探测：{formatBackendLabel(diag?.detected_backend || 'cpu')}</Badge>
+          </div>
         </div>
+
+        {/* Hardware GPU Detection Summary */}
+        <div className="rounded border border-subtle bg-surface2/40 px-3 py-2 text-xs text-txtMuted">
+          {detectedGpus.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-semibold text-txtPrimary">已探测硬件显卡：</span>
+              {detectedGpus.map((gpu, idx) => (
+                <span key={`${gpu.name}-${idx}`} className="inline-flex items-center gap-1 font-mono text-[11px] text-txtPrimary">
+                  <span>{gpu.name}</span>
+                  <span className="text-txtMuted">
+                    ({gpu.vram_mb >= 1024 ? `${(gpu.vram_mb / 1024).toFixed(1)} GB` : `${gpu.vram_mb} MB`} · {gpu.vendor === 'apple' ? '统一内存加速' : gpu.is_discrete ? '独立显卡' : '集成显卡'})
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span>未探测到受支持的加速硬件（NVIDIA / AMD 独显或 Apple M 系列芯片），自动模式将回退为仅 CPU 运行。</span>
+          )}
+        </div>
+
         <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-3">
           {[
             ['NVIDIA CUDA 便携运行时', diag?.cuda_runtime_ready],
             ['AMD ROCm 便携运行时', diag?.rocm_runtime_ready],
+            ['Apple MPS 便携运行时', diag?.mps_runtime_ready],
             ['Qwen3-TTS 0.6B Base', diag?.model_06b_ready],
             ['Qwen3-TTS 1.7B Base', diag?.model_17b_ready],
             ['Qwen3 Tokenizer 12Hz', diag?.tokenizer_ready],
@@ -113,16 +166,52 @@ export function SettingsModule() {
             </div>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-          <label className="flex items-center gap-2 text-txtMuted">
-            空闲自动释放显存（分钟，0 为不自动卸载）：
+
+        {/* Manual Acceleration Backend Switcher & Idle Unload */}
+        <div className="grid grid-cols-1 gap-3 pt-1 text-xs sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">AI 加速框架（支持手动切换）</span>
+            <select
+              value={configuredBackend}
+              onChange={(e) => handleBackendChange(e.target.value as 'auto' | 'cuda' | 'rocm' | 'mps' | 'cpu')}
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 text-txtPrimary"
+            >
+              <option value="auto">自动识别（N卡→CUDA / A卡→ROCm / M芯片→MPS / 集显→CPU）</option>
+              <option value="cuda">NVIDIA CUDA（手动指定 N 卡加速）</option>
+              <option value="rocm">AMD ROCm（手动指定 A 卡加速）</option>
+              <option value="mps">Apple MPS（手动指定苹果 M 系列芯片加速）</option>
+              <option value="cpu">仅 CPU（不使用 GPU 加速框架）</option>
+            </select>
+            {configuredBackend === 'cuda' && !diag?.cuda_runtime_ready && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                提示：当前目录未检测到 runtime_cuda 便携运行时，启动 Qwen3 合成时将会报错。
+              </p>
+            )}
+            {configuredBackend === 'rocm' && !diag?.rocm_runtime_ready && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                提示：当前目录未检测到 runtime_rocm 便携运行时，启动 Qwen3 合成时将会报错。
+              </p>
+            )}
+            {configuredBackend === 'mps' && !diag?.mps_runtime_ready && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                提示：当前目录未检测到 runtime_mps 便携运行时（仅适用于 macOS Apple Silicon M 系列芯片环境）。
+              </p>
+            )}
+            {effectiveBackend === 'cpu' && (
+              <p className="mt-1 text-[11px] text-txtMuted">
+                当前使用 CPU 推理模式（无独立 GPU 加速），Qwen3 合成速度较慢；若本机实际有独显，可在上方手动切换。
+              </p>
+            )}
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-txtMuted">空闲自动释放显存（分钟，0 为不自动卸载）</span>
             <input
               type="number"
               min={0}
               max={120}
               value={settings.vram_idle_unload_minutes}
               onChange={(e) => updateSettings({ vram_idle_unload_minutes: Number(e.target.value) || 0 })}
-              className="w-20 rounded border border-subtle bg-surface2 px-2 py-1 font-mono text-txtPrimary"
+              className="w-full rounded border border-subtle bg-surface2 px-2.5 py-1.5 font-mono text-txtPrimary"
             />
           </label>
         </div>

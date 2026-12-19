@@ -329,7 +329,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
           "requires_network": false
         },
         "parameter_schema": [
-          {"key": "gpu_backend", "label": "推理后端", "type": "select", "default": "auto", "options": [{"value": "auto", "label": "自动检测"}, {"value": "cuda", "label": "NVIDIA CUDA"}, {"value": "rocm", "label": "AMD ROCm"}]},
+          {"key": "gpu_backend", "label": "推理后端", "type": "select", "default": "auto", "options": [{"value": "auto", "label": "跟随系统设置 / 自动检测"}, {"value": "cuda", "label": "NVIDIA CUDA"}, {"value": "rocm", "label": "AMD ROCm"}, {"value": "mps", "label": "Apple MPS (M 系列芯片)"}, {"value": "cpu", "label": "仅 CPU（不使用 GPU 加速）"}]},
           {"key": "speed", "label": "合成语速", "type": "slider", "min": 0.5, "max": 2.0, "step": 0.1, "default": 1.0}
         ]
       }
@@ -381,7 +381,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 - `PUT /api/v1/tasks/auto-shutdown`
   - Body: `{"enabled": true}` 或 `{"cancel_countdown": true}`（取消正在倒计时的 60 秒自动关机）。
 - `GET /api/v1/compute/status`
-  - 返回 GPU 探测结果、Sidecar 当前状态（`idle` | `loading` | `ready` | `busy` | `unloading`）、驻留模型、显存占用（已分配/总显存 MB）、Prompt 缓存数。
+  - 返回硬件 GPU 枚举与探测结果（`diagnostics.detected_gpus`、`detected_backend`、`configured_backend`、`effective_backend`、`cuda_runtime_ready`、`rocm_runtime_ready`、`mps_runtime_ready` 等）、Sidecar 当前状态（`idle` | `loading` | `ready` | `busy` | `unloading`）、当前后端（`cuda` | `rocm` | `mps` | `cpu`）、驻留模型、显存占用（已分配/总显存 MB）、Prompt 缓存数。
 - `POST /api/v1/compute/release-vram`
   - 立即安全卸载 Qwen3 模型并关闭 Sidecar 释放显存（若有合成任务运行中则返回 `409 Conflict` 提示先暂停队列）。
 
@@ -468,6 +468,6 @@ CREATE TABLE IF NOT EXISTS app_settings (
   - Request JSON: `{"text": "...", "speed": 1.0, "clone_method": "audio_only" | "audio_text", "reference_audio_path": "D:/.../cas/a3/xxx.mp3", "reference_text": "..."}`
   - Response: `200 OK` (`Content-Type: audio/wav` 二进制 PCM WAV 字节流) 或 `500 application/json` (`{"ok": false, "error": "..."}`)
 - `POST /unload`
-  - 清空模型权重与 Prompt LRU 缓存并执行 `gc.collect()` + `torch.cuda.empty_cache()`，保持进程存活待命。
+  - 清空模型权重与 Prompt LRU 缓存并执行 `gc.collect()` + 对应后端缓存释放（CUDA/ROCm 执行 `torch.cuda.empty_cache()`，Apple MPS 执行 `torch.mps.empty_cache()`），保持进程存活待命。
 - `POST /shutdown`
   - 卸载资源并优雅退出 Sidecar 进程（确保 100% 归还驱动层显存）。

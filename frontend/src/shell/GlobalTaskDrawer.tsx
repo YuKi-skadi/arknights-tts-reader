@@ -175,10 +175,18 @@ export function GlobalTaskDrawer() {
         <div className="mt-3">
           <div className="mb-1 flex justify-between text-[11px] text-txtMuted tabular-nums">
             <span>
-              后端：{(compute?.backend || 'auto').toUpperCase()} · Prompt 缓存：{compute?.cached_prompts ?? 0}/6
+              后端：
+              {compute?.backend === 'cpu'
+                ? 'CPU (无加速)'
+                : compute?.backend === 'mps'
+                  ? 'Apple MPS'
+                  : (compute?.backend || 'auto').toUpperCase()}{' '}
+              · Prompt 缓存：{compute?.cached_prompts ?? 0}/6
             </span>
             <span>
-              {compute?.vram_used_mb ?? 0} / {compute?.vram_total_mb ?? 0} MB
+              {compute?.backend === 'cpu'
+                ? 'CPU 模式（不占显存）'
+                : `${compute?.vram_used_mb ?? 0} / ${compute?.vram_total_mb ?? 0} MB`}
             </span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface2">

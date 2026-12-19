@@ -39,9 +39,11 @@ class Qwen3BaseProvider(TTSEngineProvider):
                     "type": "select",
                     "default": "auto",
                     "options": [
-                        {"value": "auto", "label": "自动检测 (优先 CUDA/ROCm)"},
+                        {"value": "auto", "label": "跟随系统设置 / 自动检测"},
                         {"value": "cuda", "label": "NVIDIA CUDA"},
                         {"value": "rocm", "label": "AMD ROCm"},
+                        {"value": "mps", "label": "Apple MPS (M 系列芯片)"},
+                        {"value": "cpu", "label": "仅 CPU（不使用 GPU 加速）"},
                     ],
                 },
                 {

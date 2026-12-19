@@ -184,6 +184,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       body: JSON.stringify(patch),
     });
     get().setSettings(res.settings);
+    if ('default_gpu_backend' in patch) {
+      await get().refreshCompute().catch(() => {});
+    }
   },
 
   pushToast: (message, kind = 'info') => {

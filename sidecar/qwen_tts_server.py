@@ -1,4 +1,4 @@
-"""Isolated Qwen3-TTS GPU Sidecar Worker (runs in portable CUDA or ROCm Python).
+"""Isolated Qwen3-TTS GPU Sidecar Worker (runs in portable CUDA, ROCm, or Apple MPS Python).
 
 Never imported by the FastAPI main process or PySide6 shell.
 """
@@ -30,8 +30,29 @@ class QwenRuntime:
         self.last_active_ts = time.time()
 
     def vram_stats(self) -> dict[str, int]:
+        if self.backend == "cpu":
+            return {"vram_allocated_mb": 0, "vram_reserved_mb": 0, "vram_total_mb": 0}
         try:
             import torch
+
+            if self.backend == "mps":
+                if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                    allocated = 0
+                    reserved = 0
+                    total = 0
+                    if hasattr(torch, "mps"):
+                        if hasattr(torch.mps, "current_allocated_memory"):
+                            allocated = int(torch.mps.current_allocated_memory() // (1024 * 1024))
+                        if hasattr(torch.mps, "driver_allocated_memory"):
+                            reserved = int(torch.mps.driver_allocated_memory() // (1024 * 1024))
+                        if hasattr(torch.mps, "recommended_max_memory"):
+                            total = int(torch.mps.recommended_max_memory() // (1024 * 1024))
+                    return {
+                        "vram_allocated_mb": max(allocated, reserved if self.model is not None else allocated),
+                        "vram_reserved_mb": reserved,
+                        "vram_total_mb": total,
+                    }
+                return {"vram_allocated_mb": 0, "vram_reserved_mb": 0, "vram_total_mb": 0}
 
             if torch.cuda.is_available():
                 allocated = int(torch.cuda.memory_allocated() // (1024 * 1024))
@@ -83,6 +104,11 @@ class QwenRuntime:
                     raise RuntimeError(f"{self.backend.upper()} 后端未检测到可用 GPU")
                 device_map = "cuda:0"
                 dtype = torch.bfloat16
+            elif self.backend == "mps":
+                if not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+                    raise RuntimeError("Apple MPS 后端未检测到可用的 Apple Silicon GPU")
+                device_map = "mps"
+                dtype = torch.float16
             else:
                 device_map = "cpu"
                 dtype = torch.float32
@@ -104,7 +130,10 @@ class QwenRuntime:
                 import torch
 
                 gc.collect()
-                if torch.cuda.is_available():
+                if self.backend == "mps":
+                    if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+                        torch.mps.empty_cache()
+                elif torch.cuda.is_available():
                     torch.cuda.empty_cache()
                     torch.cuda.ipc_collect()
             except Exception:
@@ -245,7 +274,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--model-dir", required=True, type=Path)
     parser.add_argument("--tokenizer-dir", type=Path)
-    parser.add_argument("--backend", choices=("cuda", "rocm", "cpu"), default="cuda")
+    parser.add_argument("--backend", choices=("cuda", "rocm", "mps", "cpu"), default="cuda")
     parser.add_argument("--preload", action="store_true")
     args = parser.parse_args()
 

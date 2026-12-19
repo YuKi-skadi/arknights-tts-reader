@@ -798,7 +798,17 @@ def create_app(
 
     @api.patch("/settings")
     def patch_settings(updates: dict[str, Any]) -> dict[str, Any]:
-        return {"settings": db.set_settings(updates)}
+        payload = dict(updates)
+        backend_changed = "default_gpu_backend" in payload
+        if backend_changed:
+            raw_backend = str(payload["default_gpu_backend"] or "auto").strip().lower()
+            if raw_backend not in {"auto", "cuda", "rocm", "mps", "cpu"}:
+                raise ValueError(f"不支持的加速框架选项：{payload['default_gpu_backend']}")
+            payload["default_gpu_backend"] = raw_backend
+        saved = db.set_settings(payload)
+        if backend_changed:
+            compute.on_backend_setting_changed(can_unload=not tasks.is_busy())
+        return {"settings": saved}
 
     _SIDEBAR_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
